@@ -158,20 +158,34 @@ fn write_settings_to_dom(settings: &Settings) {
     if let Some(input) = by_id("latex-envs").dyn_ref::<HtmlInputElement>() {
         input.set_value(&settings.latex_protected_envs);
     }
-    grey_out_rules(settings.space_mode);
+    grey_out_rules(settings);
     highlight_preset(settings.preset.as_deref());
 }
 
 /// Grey out the checkboxes of the rules the space mode switches off. Their ticks stay, so that returning to
 /// «Удалить лишние пробелы» restores everything as it was.
-fn grey_out_rules(mode: SpaceMode) {
+fn grey_out_rules(settings: &Settings) {
     for el in select_all("input[data-rule]") {
         let (Some(input), Some(id)) = (el.dyn_ref::<HtmlInputElement>(), el.get_attribute("data-rule")) else { continue };
-        let off = crate::rules::rule_by_id(&id).is_some_and(|rule| mode.disables(rule));
+        let off = crate::rules::rule_by_id(&id).is_some_and(|rule| settings.suppresses(rule));
         input.set_disabled(off);
         if let Some(label) = el.parent_element() {
             let _ = label.class_list().toggle_with_force("off", off);
         }
+    }
+    sync_group_toggle();
+}
+
+/// The master checkbox of «Проверять базовый синтаксис LaTeX» shows its rules at a glance: ticked if all are ticked,
+/// half-ticked if some are, and greyed out with them when the input is not LaTeX.
+fn sync_group_toggle() {
+    let members: Vec<HtmlInputElement> =
+        select_all("input[data-group-member]").into_iter().filter_map(|el| el.dyn_into::<HtmlInputElement>().ok()).collect();
+    let ticked = members.iter().filter(|input| input.checked()).count();
+    if let Some(master) = select_all("input[data-group-toggle]").into_iter().find_map(|el| el.dyn_into::<HtmlInputElement>().ok()) {
+        master.set_checked(ticked == members.len() && ticked > 0);
+        master.set_indeterminate(ticked > 0 && ticked < members.len());
+        master.set_disabled(members.iter().all(HtmlInputElement::disabled));
     }
 }
 
@@ -188,7 +202,13 @@ fn highlight_preset(active: Option<&str>) {
 fn build_rule_list(settings: &Settings) {
     let mut html = String::new();
     for group in GROUPS {
-        let _ = write!(html, "<fieldset><legend>{}</legend>", html_escape(group));
+        // The LaTeX syntax group has a master checkbox in its heading, which ticks or unticks all its rules.
+        let master = group == crate::rules::G_LATEX_SYNTAX;
+        if master {
+            let _ = write!(html, r#"<fieldset><legend><label><input type="checkbox" data-group-toggle> {}</label></legend>"#, html_escape(group));
+        } else {
+            let _ = write!(html, "<fieldset><legend>{}</legend>", html_escape(group));
+        }
         // The space mode opens the «Пробелы» group: three mutually exclusive radio buttons on one line.
         if group == GROUPS[0] {
             html.push_str(r#"<div class="space-mode" role="radiogroup">"#);
@@ -211,8 +231,11 @@ fn build_rule_list(settings: &Settings) {
                 .collect();
             let _ = write!(
                 html,
-                r#"<label class="rule" title="{id}"><input type="checkbox" data-rule="{id}"><span class="swatch c-{css}"></span>{title}<small>{badges}</small></label>"#,
+                r#"<label class="rule" title="{tip}"><input type="checkbox" data-rule="{id}"{member}><span class="swatch c-{css}"></span>{title}<small>{badges}</small><span class="hint" aria-hidden="true">[?]</span></label>"#,
+                // The tooltip of the whole row, «id: hint», shows on hovering over any part of it (see `Rule::tooltip`).
+                tip = html_escape(&rule.tooltip()),
                 id = rule.id,
+                member = if master { " data-group-member" } else { "" },
                 css = rule.class.css(),
                 title = html_escape(rule.title),
                 badges = badges.join(" "),
@@ -617,10 +640,19 @@ pub fn start() {
         });
     }
     // A checkbox or the space mode changed: the preset highlight follows, and the space mode greys out its rules.
-    on(&by_id("rules"), "change", |_| {
+    on(&by_id("rules"), "change", |event| {
+        // The master checkbox of a group first ticks or unticks every rule of the group.
+        let master = event.target().and_then(|t| t.dyn_into::<HtmlInputElement>().ok()).filter(|i| i.has_attribute("data-group-toggle"));
+        if let Some(master) = master {
+            for el in select_all("input[data-group-member]") {
+                if let Some(input) = el.dyn_ref::<HtmlInputElement>() {
+                    input.set_checked(master.checked());
+                }
+            }
+        }
         STATE.with_borrow_mut(|st| {
             read_settings_from_dom(&mut st.settings);
-            grey_out_rules(st.settings.space_mode);
+            grey_out_rules(&st.settings);
             highlight_preset(st.settings.preset.as_deref());
         });
     });

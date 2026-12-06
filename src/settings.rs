@@ -166,7 +166,13 @@ impl Settings {
 
     /// Whether a rule takes part in a run: ticked, and not switched off by the space mode.
     pub fn is_active(&self, rule: &crate::rules::Rule) -> bool {
-        self.is_enabled(rule.id) && !self.space_mode.disables(rule)
+        self.is_enabled(rule.id) && !self.suppresses(rule)
+    }
+
+    /// Whether the other settings switch a rule off whatever its checkbox says (the page greys it out, keeping the
+    /// tick): the space mode (see `SpaceMode::disables`), and an input other than LaTeX for the checks of LaTeX syntax.
+    pub fn suppresses(&self, rule: &crate::rules::Rule) -> bool {
+        self.space_mode.disables(rule) || (rule.group == crate::rules::G_LATEX_SYNTAX && self.input_format != Format::Latex)
     }
 
     /// Set the automatic rules from the formats:
@@ -252,6 +258,18 @@ fn is_auto(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The checks of LaTeX syntax work on LaTeX input only: for plain text and HTML they are suppressed, ticked or not.
+    #[test]
+    fn latex_syntax_rules_need_latex_input() {
+        let rule = crate::rules::rule_by_id("latex_display_dollars").unwrap();
+        let mut s = Settings::default();
+        s.apply_preset("proof");
+        assert!(s.is_enabled(rule.id) && s.suppresses(rule) && !s.is_active(rule));
+        s.input_format = Format::Latex;
+        assert!(!s.suppresses(rule) && s.is_active(rule));
+        assert!(!s.suppresses(crate::rules::rule_by_id("quotes").unwrap()));
+    }
 
     /// Space modes: keys, labels, the mode each preset selects, which rules a mode switches off, and the JSON.
     #[test]

@@ -123,6 +123,11 @@ button.active { outline: 2px solid var(--accent); }
 .rules legend { font-weight: bold; }
 .rule { display: block; padding: 0.1rem 0; }
 .rule small { color: var(--muted); margin-left: 0.4rem; font-size: 0.75rem; }
+/* The «[?]» after the badges: the whole row carries the tooltip (its title), the mark only says that it exists. */
+.rule { cursor: help; }
+.rule input { cursor: pointer; }
+.rule .hint { color: var(--muted); margin-left: 0.3rem; font-size: 0.75rem; }
+.rule:hover .hint { color: inherit; }
 /* The space mode at the top of the «Пробелы» group, and the rules it switches off (greyed, ticks kept). */
 .space-mode { padding: 0.2rem 0 0.4rem; border-bottom: 1px dashed var(--line); margin-bottom: 0.3rem; }
 .space-mode label { display: inline-block; margin-right: 0.8rem; white-space: nowrap; }
