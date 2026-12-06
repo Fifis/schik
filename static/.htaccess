@@ -1,0 +1,22 @@
+# Apache settings for OVH shared hosting. Placed next to index.html by Trunk.
+
+# Browsers compile WebAssembly while it streams only if it is served with the right type.
+AddType application/wasm .wasm
+AddDefaultCharset utf-8
+
+# Compress text and WebAssembly on the fly (the .wasm file shrinks roughly threefold).
+<IfModule mod_deflate.c>
+  AddOutputFilterByType DEFLATE text/html text/css text/plain application/x-tex application/javascript text/javascript application/wasm
+</IfModule>
+
+# index.html and the sample texts (test.txt, test.tex, test.html) are always revalidated, so that edited samples are
+# picked up at once; the .js/.wasm/.css files carry a content hash in their names
+# (set by Trunk), so they may be cached for a year: a new build simply gets new names.
+<IfModule mod_headers.c>
+  <FilesMatch "\.(html|txt|tex)$">
+    Header set Cache-Control "no-cache"
+  </FilesMatch>
+  <FilesMatch "\.(wasm|js|css)$">
+    Header set Cache-Control "public, max-age=31536000, immutable"
+  </FilesMatch>
+</IfModule>

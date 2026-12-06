@@ -1,0 +1,2770 @@
+//! The registry of replacement rules.
+//!
+//! Every rule has a stable identifier (used in the JSON settings and as the checkbox key), a group (a heading in the
+//! settings panel), a human-readable title, a highlight class (one of four colours in the output pane), the list of
+//! presets that switch it on, and one or more regex steps executed in order.
+//!
+//! Rules run in the order in which they are listed here, irrespective of their group. The order matters: hyphens in
+//! «кто - то» must be glued before stray hyphens become dashes, punctuation must be tidied before non-breaking spaces
+//! are placed, and so forth.
+//!
+//! Rust's `regex` crate guarantees linear-time matching and therefore has no look-around and no back-references.
+//! Where a rule needs to "look" at its context, the context is captured and put back, or a small function decides.
+
+use crate::formats::{LATEX_COMMENT, LATEX_ESCAPE, latex_math_pattern, latex_verbatim_pattern};
+use regex::{Captures, Regex};
+use std::collections::HashMap;
+use std::sync::LazyLock;
+
+/// The highlight class of a rule: it decides the colour of the characters that the rule inserted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ChangeClass {
+    /// Untouched text.
+    #[default]
+    None,
+    /// Spaces of every kind: ordinary, non-breaking, thin.
+    Space,
+    /// Punctuation: dashes, quotation marks, ellipses, and the like.
+    Punct,
+    /// Everything else: letters, numerals, symbols.
+    Other,
+}
+
+impl ChangeClass {
+    /// All classes that denote a change, in the order used by the report.
+    pub const CHANGES: [Self; 3] = [Self::Space, Self::Punct, Self::Other];
+
+    /// The CSS suffix: a class is rendered as `<span class="c-space">` and so on.
+    pub const fn css(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Space => "space",
+            Self::Punct => "punct",
+            Self::Other => "other",
+        }
+    }
+
+    /// The Russian label shown in the report and the colour legend.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::None => "без изменений",
+            Self::Space => "пробелы",
+            Self::Punct => "пунктуация",
+            Self::Other => "прочее",
+        }
+    }
+}
+
+/// How a rule treats its matches.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Kind {
+    /// An unambiguous replacement: applied silently and coloured by class.
+    #[default]
+    Replace,
+    /// An ambiguous replacement: offered to the user as a choice between the original and the replacement. In the
+    /// aggressive mode the replacement is applied by default, in the cautious mode the original is kept; either way
+    /// the place is shown in red until the user decides.
+    Ambiguous,
+    /// No replacement possible: the matched text (or its group 1) is only shown in red for the user to check, with a
+    /// single «Проверено» button. An empty replacement or a match without group 1 means «nothing to flag here».
+    Flag,
+    /// No replacement at all: the matched text (or its group 1) is protected from every later rule.
+    Protect,
+    /// As `Protect`, but the protected text behaves as a word towards its neighbours: later replacements may touch
+    /// it without changing it, so that «См. https://…» gets its no-break space and «$x$ - y» its dash.
+    ProtectWord,
+}
+
+/// Rules whose checkbox the page sets automatically from the input or output format; presets neither set nor compare
+/// them (the user may still tick or untick them by hand until the format changes again).
+pub const AUTO_RULES: [(&str, Auto); 12] = [
+    ("protect_babel_quotes", Auto::LatexInput),
+    ("protect_latex_math", Auto::LatexInput),
+    ("protect_latex_comments", Auto::LatexInput),
+    ("protect_latex", Auto::LatexInput),
+    ("protect_html", Auto::HtmlInput),
+    ("dash_dialogue", Auto::LatexOutput),
+    ("dash_russian", Auto::LatexOutput),
+    ("dash_joint", Auto::LatexOutput),
+    ("ellipsis_macros", Auto::LatexOutput),
+    ("ellipsis_unicode_macro", Auto::LatexOutput),
+    ("latex_hyphens", Auto::LatexOutput),
+    ("ruble_sign_latex", Auto::LatexOutput),
+];
+
+/// The condition under which an automatic rule is ticked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Auto {
+    LatexInput,
+    HtmlInput,
+    LatexOutput,
+}
+
+/// Replacing rules that turn into ambiguous ones when the output is LaTeX: the ruble sign «₽» has no glyph in the
+/// standard Cyrillic LaTeX fonts, so there the user is asked each time.
+pub const AMBIGUOUS_IN_LATEX: [&str; 1] = ["ruble_sign"];
+
+/// A preset is a named combination of checkboxes. Which rules belong to which preset is stored in the rules themselves
+/// (and may be redefined by the user through the JSON settings).
+#[derive(Clone, Copy, Debug)]
+pub struct Preset {
+    pub id: &'static str,
+    pub number: u8,
+    pub label: &'static str,
+}
+
+/// The five presets from the project description, in button order.
+pub const PRESETS: [Preset; 5] = [
+    Preset { id: "spaces", number: 1, label: "Только пробелы и неразрывные конструкции" },
+    Preset { id: "punct", number: 2, label: "Пунктуация без корректуры" },
+    Preset { id: "proof", number: 3, label: "Корректура и пунктуация" },
+    Preset { id: "strict", number: 4, label: "Строгая корректура" },
+    Preset { id: "debug", number: 5, label: "Отладка: только конвертация формата" },
+];
+
+/// The preset selected when the page opens.
+pub const DEFAULT_PRESET: &str = "proof";
+
+// Shorthands for preset membership: each preset includes everything the previous one does.
+const FROM_SPACES: &[&str] = &["spaces", "punct", "proof", "strict"];
+const FROM_PUNCT: &[&str] = &["punct", "proof", "strict"];
+const FROM_PROOF: &[&str] = &["proof", "strict"];
+const STRICT_ONLY: &[&str] = &["strict"];
+/// Mode 3 only: for rules whose mode-4 twin acts without asking (a proposal here, a replacement there).
+const PROOF_ONLY: &[&str] = &["proof"];
+/// Rules that no preset switches on: opt-in only (for instance, LaTeX-specific output).
+const NO_PRESET: &[&str] = &[];
+
+/// How a match is turned into its replacement.
+pub enum Rep {
+    /// A `regex` template such as `"${1}\u{A0}${2}"`. Always write `${1}` rather than `$1`: in `$1а` the letter would
+    /// be read as part of the group name.
+    Template(&'static str),
+    /// A pure function of the captures, for decisions that a template cannot express.
+    Func(fn(&Captures<'_>) -> String),
+    /// A factory of a stateful closure, created afresh for every run (for example, a quotation-depth counter).
+    Stateful(fn() -> StatefulReplacer),
+    /// A factory of a stateful closure that also sees the whole text and which bytes are protected, for decisions
+    /// that need to look ahead (the quotes of a whole line are weighed before the first one is replaced).
+    Contextual(fn() -> ContextualReplacer),
+}
+
+/// Separates several alternative replacements in the string a replacer returns for an ambiguous rule: each becomes a
+/// variant of the same choice (the possible stresses of a homograph). Never produced by replacing rules.
+pub const VARIANT_SEPARATOR: char = '\u{1F}';
+
+/// A replacement closure that remembers what it has seen (see `Rep::Stateful`).
+pub type StatefulReplacer = Box<dyn FnMut(&Captures<'_>) -> String>;
+/// A replacement closure that also sees the text around its match (see `Rep::Contextual`).
+pub type ContextualReplacer = Box<dyn FnMut(&Ctx<'_>, &Captures<'_>) -> String>;
+
+/// What a contextual replacer sees besides its match: the text the step runs on and, byte by byte, its protection:
+/// 0 free, 1 protected as a word (an address, a formula), 2 strictly protected (a tag, a babel macro). `protected` is
+/// filled only for `Rep::Contextual` steps; for others it is empty.
+pub struct Ctx<'a> {
+    pub text: &'a str,
+    pub protected: &'a [u8],
+}
+
+impl Ctx<'_> {
+    /// Whether the byte at `i` is protected in either way (text past the end is not).
+    pub fn is_protected(&self, i: usize) -> bool {
+        self.protected.get(i).is_some_and(|&p| p > 0)
+    }
+
+    /// Whether the byte at `i` is strictly protected: markup that is transparent to the text around it.
+    pub fn is_opaque(&self, i: usize) -> bool {
+        self.protected.get(i).is_some_and(|&p| p == 2)
+    }
+}
+
+/// The closure that appends the replacement for one match to a buffer.
+pub type Replacer<'a> = Box<dyn FnMut(&Ctx<'_>, &Captures<'_>, &mut String) + 'a>;
+
+impl Rep {
+    /// Produce a closure that appends the replacement for one match to `dst`.
+    pub fn replacer(&self) -> Replacer<'_> {
+        match self {
+            Self::Template(template) => Box::new(move |_: &Ctx<'_>, caps: &Captures<'_>, dst: &mut String| caps.expand(template, dst)),
+            Self::Func(func) => Box::new(move |_: &Ctx<'_>, caps: &Captures<'_>, dst: &mut String| dst.push_str(&func(caps))),
+            Self::Stateful(make) => {
+                let mut func = make();
+                Box::new(move |_: &Ctx<'_>, caps: &Captures<'_>, dst: &mut String| dst.push_str(&func(caps)))
+            }
+            Self::Contextual(make) => {
+                let mut func = make();
+                Box::new(move |ctx: &Ctx<'_>, caps: &Captures<'_>, dst: &mut String| dst.push_str(&func(ctx, caps)))
+            }
+        }
+    }
+}
+
+/// One regex pass of a rule.
+pub struct Step {
+    pub re: Regex,
+    pub rep: Rep,
+}
+
+/// A rule as shown in the settings panel.
+pub struct Rule {
+    pub id: &'static str,
+    pub group: &'static str,
+    pub title: &'static str,
+    pub class: ChangeClass,
+    pub presets: &'static [&'static str],
+    pub kind: Kind,
+    pub steps: Vec<Step>,
+}
+
+/// The rules are compiled once, on first use, and live for the whole session.
+pub static RULES: LazyLock<Vec<Rule>> = LazyLock::new(build_rules);
+
+/// Look a rule up by its identifier.
+pub fn rule_by_id(id: &str) -> Option<&'static Rule> {
+    RULES.iter().find(|rule| rule.id == id)
+}
+
+/// Compile a template step; a broken pattern is a programming error caught by the `all_rules_compile` test.
+fn tpl(pattern: &str, template: &'static str) -> Step {
+    Step { re: Regex::new(pattern).unwrap_or_else(|e| panic!("bad regex {pattern}: {e}")), rep: Rep::Template(template) }
+}
+
+/// Compile a step whose replacement is computed by a function.
+fn func(pattern: &str, func: fn(&Captures<'_>) -> String) -> Step {
+    Step { re: Regex::new(pattern).unwrap_or_else(|e| panic!("bad regex {pattern}: {e}")), rep: Rep::Func(func) }
+}
+
+/// Compile a step with a stateful replacer.
+fn stateful(pattern: &str, make: fn() -> StatefulReplacer) -> Step {
+    Step { re: Regex::new(pattern).unwrap_or_else(|e| panic!("bad regex {pattern}: {e}")), rep: Rep::Stateful(make) }
+}
+
+/// Compile a step with a contextual replacer (see `Rep::Contextual`).
+fn contextual(pattern: &str, make: fn() -> ContextualReplacer) -> Step {
+    Step { re: Regex::new(pattern).unwrap_or_else(|e| panic!("bad regex {pattern}: {e}")), rep: Rep::Contextual(make) }
+}
+
+/// Compile a flagging step: the whole match (or its group 1) is flagged as it is.
+fn flag(pattern: &str) -> Step {
+    tpl(pattern, "${0}")
+}
+
+// Group headings.
+const G_SPACES: &str = "Пробелы";
+const G_SYMBOLS: &str = "Дефисы, тире и символы";
+const G_PUNCT: &str = "Пунктуация и кавычки";
+const G_PROOF: &str = "Корректура";
+const G_NBSP: &str = "Неразрывные пробелы";
+const G_STRICT_AMB: &str = "Строгая корректура: спорные места (выбор за вами)";
+const G_STRICT_FLAG: &str = "Подсветка для проверки («!», оранжевым)";
+const G_LATEX: &str = "LaTeX: защита, тире, многоточия, дефисы";
+const G_LINKS: &str = "Ссылки";
+
+/// The order of the groups in the settings panel (independent of the order in which the rules run).
+pub const GROUPS: [&str; 9] =
+    [G_SPACES, G_SYMBOLS, G_PUNCT, G_PROOF, G_NBSP, G_STRICT_AMB, G_STRICT_FLAG, G_LATEX, G_LINKS];
+
+/// A web address, simple and permissive, on one line:
+///   `\b(?i:(?:https?|ftp)://|www\.)`   a scheme (any case) or a bare «www.» at a word boundary;
+///   `(?:[^\s<>"«»„“”()]|\([^\s()<>]*\))*`   any characters but spaces, angle brackets, quotes, and brackets, where a
+///                                       bracketed piece without spaces is allowed («…/wiki/Ёж_(значения)»);
+///   `(?:[^\s<>"«»„“”().,;:!?'’…\]}]|\([^\s()<>]*\))`   a last character that is not punctuation, so that the
+///                                       full stop or comma after an address stays outside it.
+pub const URL_PATTERN: &str = r#"\b(?i:(?:https?|ftp)://|www\.)(?:[^\s<>"«»„“”()]|\([^\s()<>]*\))*(?:[^\s<>"«»„“”().,;:!?'’…\]}]|\([^\s()<>]*\))"#;
+
+#[allow(clippy::too_many_lines)]
+fn build_rules() -> Vec<Rule> {
+    use ChangeClass::{Other, Punct, Space};
+    vec![
+        // ── 0. Protection (must run first: protected text is skipped by every later rule) ─────────────────────────
+        // The LaTeX protections come first, the babel macros after them: the `"|` closing `\verb|a "b"|` is verbatim
+        // text, not a babel shorthand, and a protected shorthand would hide the `\verb` from its own rule.
+        Rule {
+            id: "protect_latex_math", group: G_LATEX,
+            title: "Игнорировать математические формулы ($, $$, \\(, \\[, \\begin{equation}…)", class: Other,
+            presets: NO_PRESET,
+            // Switched on automatically for LaTeX input, and run before every other rule except the babel macros,
+            // so that a formula is protected whole: if a command inside it were protected first, the formula would
+            // overlap protected text and be skipped. Group 1 is a formula (see `latex_math_pattern`); escapes such
+            // as `\$`, verbatim text, and comments are matched without group 1, which protects nothing but makes
+            // the scanner step over them: a `$` inside `\verb|$|` or after `%` opens no formula.
+            kind: Kind::ProtectWord,
+            steps: vec![tpl(
+                &format!("{LATEX_ESCAPE}|{}|{LATEX_COMMENT}|({})", latex_verbatim_pattern(), latex_math_pattern()),
+                "",
+            )],
+        },
+        Rule {
+            id: "protect_latex_comments", group: G_LATEX, title: "Не трогать комментарии LaTeX (% …)", class: Other,
+            presets: NO_PRESET,
+            // Strictly protected: the «%» opening a comment is no percent sign to put a thin space before. Group 1 is
+            // the comment; an escape (`\%` is a percent sign) and verbatim text (`\verb|%|`) are stepped over.
+            kind: Kind::Protect,
+            steps: vec![tpl(&format!("{LATEX_ESCAPE}|{}|({LATEX_COMMENT})", latex_verbatim_pattern()), "")],
+        },
+        Rule {
+            id: "protect_latex", group: G_LATEX, title: "Не трогать verbatim, \\verb и команды LaTeX", class: Other,
+            presets: NO_PRESET,
+            // Switched on automatically for LaTeX input; see `protect_latex_pattern` for the regex explained.
+            // Protected as words: «рис. \ref{f1}» and «см. \url{…}» get their no-break space, «\verb|x| - y» its dash.
+            kind: Kind::ProtectWord,
+            steps: vec![tpl(&protect_latex_pattern(), "")],
+        },
+        Rule {
+            id: "protect_babel_quotes", group: G_LATEX, title: "Не трогать макросы babel с кавычкой (\",, \"=, \"--- …)",
+            class: Other, presets: NO_PRESET,
+            // A straight quote followed by a babel-russian shorthand: `"---`, `"--*`, `"--~`, or one of the single
+            // characters , = ~ - | / ' < > `. Switched on automatically for LaTeX input, off for plain text and
+            // HTML, where `"Привет",мир` is an ordinary quotation that needs a space after the comma.
+            kind: Kind::Protect,
+            steps: vec![tpl(r#""(?:---|--\*|--~|[,=~|/'<>`-])"#, "")],
+        },
+        Rule {
+            id: "protect_html", group: G_LATEX, title: "Не трогать теги, комментарии, скрипты и код HTML", class: Other,
+            presets: NO_PRESET,
+            // Switched on automatically for HTML input. Group 1 is protected, in this order:
+            //   <!--[\s\S]*?--                       a comment;
+            //   <(script|style|pre|code|kbd|samp|textarea)\b…>[\s\S]*?</…\s*   an element whose content is code or
+            //                                         preformatted text, with its content (lazy, may span lines);
+            //   <[^>]*                                any other tag with its attributes;
+            //   &(?:[a-zA-Z]+|#\d+|#[xX][0-9a-fA-F]+);   an entity left encoded by the import (&lt;, &gt;, &amp;).
+            // The closing «>» of a tag stays outside the group and unprotected: no rule alters it, but the `quotes`
+            // rule must be able to see it, so that the quote in `<b>"слово"</b>` opens a quotation.
+            kind: Kind::Protect,
+            steps: vec![tpl(
+                r"(<!--[\s\S]*?--|<(?:script|style|pre|code|kbd|samp|textarea)\b[^>]*>[\s\S]*?</(?:script|style|pre|code|kbd|samp|textarea)\s*|<[^>]*|&(?:[a-zA-Z]+|#\d+|#[xX][0-9a-fA-F]+);)>?",
+                "",
+            )],
+        },
+        Rule {
+            id: "protect_urls", group: G_LINKS, title: "Не трогать веб-адреса (http://, https://, ftp://, www.)",
+            class: Other, presets: FROM_SPACES,
+            // See `URL_PATTERN`: no rule may put a space after the «?» or a dash into the «-» of an address.
+            kind: Kind::ProtectWord,
+            steps: vec![tpl(URL_PATTERN, "")],
+        },
+        Rule {
+            id: "url_links", group: G_LINKS, title: "Веб-адреса → ссылки в выводе HTML (<a href>) и LaTeX (\\url)",
+            class: Other, presets: FROM_PROOF,
+            // No step of its own: the addresses protected by `protect_urls` are wrapped when the text is exported to
+            // HTML or LaTeX (see `Marked::exported_runs`). Not for HTML input, whose links are already marked up.
+            kind: Kind::Replace,
+            steps: vec![],
+        },
+        // ── 1. Cleaning up the whitespace ────────────────────────────────────────────────────────────────────────
+        Rule {
+            id: "reset_special_spaces", group: G_SPACES, title: "Сбросить существующие неразрывные и тонкие пробелы",
+            class: Space, presets: NO_PRESET,
+            // Any run of spaces containing a no-break (U+00A0), narrow no-break (U+202F), or thin (U+2009) space
+            // becomes one ordinary space, so that the text is typographed from scratch. Off by default: a text that
+            // has already been through a typographer keeps its refined spaces.
+            kind: Kind::Replace,
+            steps: vec![tpl(r"[ \t]*[\u{2009}\u{202F}\u{A0}][\u{2009}\u{202F}\u{A0} \t]*", " ")],
+        },
+        Rule {
+            id: "trim_line_spaces", group: G_SPACES, title: "Удалить пробелы в начале и в конце строк", class: Space,
+            presets: FROM_SPACES,
+            // (?m) makes `^` and `$` match at every line break. A human text needs no indentation by spaces, so any
+            // spaces, tabs, or special spaces at the start of a line go, and likewise at its end.
+            kind: Kind::Replace,
+            steps: vec![tpl(r"(?m)^[ \t\u{A0}\u{202F}\u{2009}]+", ""), tpl(r"(?m)[ \t\u{A0}\u{202F}\u{2009}]+$", "")],
+        },
+        Rule {
+            id: "merge_spaces", group: G_SPACES,
+            title: "Схлопнуть повторные пробелы и табуляции (не для текста, выровненного пробелами)", class: Space,
+            presets: FROM_SPACES,
+            // Any run of spaces and tabs (two or more characters, or a single tab) becomes one ordinary space.
+            kind: Kind::Replace,
+            steps: vec![tpl(r"[ \t]{2,}|\t", " ")],
+        },
+        Rule {
+            id: "collapse_blank_lines", group: G_SPACES, title: "Несколько пустых строк подряд → одна", class: Space,
+            presets: FROM_SPACES,
+            // \n                              the line break that ends a line of text;
+            // (?:[ \t\u{A0}\u{202F}\u{2009}]*\n){2,}   two or more lines that are empty or hold only spaces.
+            // One blank line is enough to separate paragraphs (LaTeX treats any number of them as one anyway).
+            kind: Kind::Replace,
+            steps: vec![tpl(r"\n(?:[ \t\u{A0}\u{202F}\u{2009}]*\n){2,}", "\n\n")],
+        },
+        Rule {
+            id: "compose_yo", group: G_SYMBOLS, title: "Составные «е\u{308}», «и\u{306}» (буква + знак) → «ё», «й»", class: Other,
+            presets: FROM_PUNCT,
+            // «е» or «Е» followed by a combining diaeresis (U+0308) or a spacing diaeresis «¨», and «и»/«И» followed by a
+            // combining breve (U+0306), as left by decomposed (NFD) text from macOS or by a typist: one letter each.
+            kind: Kind::Replace,
+            steps: vec![func(r"([еЕ])[\u{308}¨]|([иИ])\u{306}", compose_letter)],
+        },
+        Rule {
+            id: "remove_soft_hyphens", group: G_SYMBOLS, title: "Удалить мягкие переносы (U+00AD) и «¬» внутри слов",
+            class: Punct, presets: FROM_PROOF,
+            // Soft hyphens inserted by word processors are removed everywhere; a «¬» (how editors display them, and how
+            // they survive copying) only between two letters.
+            kind: Kind::Replace,
+            steps: vec![tpl(r"\u{AD}", ""), tpl(r"(\p{L})¬(\p{L})", "${1}${2}")],
+        },
+        Rule {
+            id: "fix_dash_altgr", group: G_SPACES, title: "Исправить «—\u{A0}» (AltGr) на «\u{A0}— »", class: Space,
+            presets: FROM_SPACES,
+            // A typo made with AltGr held down: the non-breaking space lands after the dash instead of before it.
+            // `(\S)[ \t]+—\u{A0}` — a word, ordinary space(s), a dash, a non-breaking space. A dialogue dash at the
+            // start of a line is legitimately followed by a non-breaking space and is therefore not touched.
+            kind: Kind::Replace,
+            steps: vec![tpl(r"(\S)[ \t]+—\u{A0}", "${1}\u{A0}— ")],
+        },
+        // ── 2. Hyphens, dashes, and symbols (before punctuation spacing) ─────────────────────────────────────────
+        Rule {
+            id: "ellipsis", group: G_SYMBOLS, title: "Многоточие «…» и пробел после него: «ушла…и» → «ушла… и»",
+            class: Punct, presets: FROM_PUNCT,
+            kind: Kind::Replace,
+            steps: vec![
+                // «?...», «?…», «!....» → «?..», «!..»: after a question or exclamation mark come exactly two dots.
+                tpl(r"([?!])(?:\.{2,}|…)", "${1}.."),
+                // «...?», «…!», «..?» → «?..», «!..»: the dots were typed before the mark instead of after it.
+                tpl(r"(?:\.{2,}|…)([?!])", "${1}.."),
+                // Three or more dots become «…»; «?..» and «!..» have two dots and stay as they are.
+                tpl(r"\.{3,}", "…"),
+                // An ellipsis (or «?..», «!..») glued between a word and the next word, number, or opening
+                // quote/bracket gets a space after it: «ушла…и не вернулась» → «ушла… и не вернулась». A leading
+                // ellipsis («…и тогда») has no word before it and is not touched.
+                tpl(r"(\p{L})(…|[?!]\.\.)([\p{L}\d«„(])", "${1}${2} ${3}"),
+            ],
+        },
+        Rule {
+            id: "hyphen_nibud", group: G_SYMBOLS, title: "Дефис перед «-нибудь»", class: Other, presets: FROM_PROOF,
+            // A letter, then either a hyphen with optional spaces around it or plain spaces, then «нибудь» as a whole
+            // word. «нибудь» is never a separate word, so the hyphen is always right.
+            kind: Kind::Replace,
+            steps: vec![
+                // The Ukrainian-looking misspelling «-небудь» is corrected first, in both cases, keeping whatever
+                // separator stands between the word and the particle: a letter, a spaced or bare hyphen or plain
+                // spaces (captured as group 1), and «небудь» as a whole word.
+                tpl(r"(\p{L}(?:[ \t]*-[ \t]*|[ \t]+))небудь\b", "${1}нибудь"),
+                tpl(r"(\p{L}(?:[ \t]*-[ \t]*|[ \t]+))НЕБУДЬ\b", "${1}НИБУДЬ"),
+                tpl(r"(?i)(\p{L})(?:[ \t]*-[ \t]*|[ \t]+)(нибудь)\b", "${1}-${2}"),
+            ],
+        },
+        Rule {
+            id: "hyphen_ka", group: G_SYMBOLS, title: "Дефис перед «-ка», «-кась»: «пошли-ка»", class: Other,
+            presets: FROM_PROOF,
+            // A letter, spaces, and the particle «ка»/«кась»/«кася» as a whole word. «-де» is deliberately absent:
+            // «Сирано де Бержерак» would suffer.
+            kind: Kind::Replace,
+            steps: vec![tpl(r"(?i)(\p{L})[ \t]+(ка|кась|кася)\b", "${1}-${2}")],
+        },
+        Rule {
+            id: "hyphen_de", group: G_SYMBOLS, title: "Дефис перед «-де»? («шлю-де поклон», но «Сирано де Бержерак»)",
+            class: Other, presets: STRICT_ONLY,
+            // A letter, spaces, and «де» as a whole word. Ambiguous: the particle «-де» («он-де не виноват») and the
+            // French particle in names look the same, so the user decides each time.
+            kind: Kind::Ambiguous,
+            steps: vec![tpl(r"(?i)(\p{L})[ \t]+(де)\b", "${1}-${2}")],
+        },
+        Rule {
+            id: "hyphen_koe", group: G_SYMBOLS, title: "«Кое-кто», «кое\u{A0}с\u{A0}кем», «кое-о-чём» → «кое\u{A0}о\u{A0}чём»",
+            class: Other, presets: FROM_PROOF,
+            // «кое»/«кой», a hyphen or spaces, the next word, and an optional hyphen after it. The function hyphenates
+            // only before pronouns («кое-кто», «кой-куда»), ties prepositions with no-break spaces («кое с кем»,
+            // «кое-о-чём» → «кое о чём»), and leaves everything else alone («на кой чёрт»).
+            kind: Kind::Replace,
+            steps: vec![func(r"(?i)\b(кое|кой)(?:[ \t\u{A0}]*-[ \t\u{A0}]*|[ \t\u{A0}]+)(\p{L}+)(-)?", koe_replacement)],
+        },
+        Rule {
+            id: "hyphen_to_libo", group: G_SYMBOLS, title: "Дефис перед «-то», «-либо»? («кто-то», но «Кто то чудовище?»)",
+            class: Other, presets: STRICT_ONLY,
+            // An interrogative pronoun or adverb followed by «то»/«либо». Ambiguous: «Кто то дивное чудовище?» is a
+            // perfectly correct sentence without a hyphen, so every place is offered to the user.
+            kind: Kind::Ambiguous,
+            steps: vec![tpl(
+                r"(?i)\b(кто|кого|кому|кем|ком|что|чего|чему|чем|как|какой|какая|какое|какие|какого|какому|каким|каком|какую|каких|какими|где|куда|когда|откуда|почему|зачем|чей|чья|чьё|чьи|чью|чьим|чьих|чьими|чьего|чьему|чьей|сколько)(?:[ \t]*-[ \t]*|[ \t]+)(то|либо)\b",
+                "${1}-${2}",
+            )],
+        },
+        Rule {
+            id: "hyphen_iz_za", group: G_SYMBOLS, title: "«из за», «из под», «по над» → «из-за», «из-под», «по-над»",
+            class: Other,
+            presets: FROM_PROOF,
+            // «из» as a whole word, then either a hyphen with optional spaces around it or plain spaces, then «за» or
+            // «под» as a whole word. The compound prepositions are never written apart, and a spaced hyphen here must
+            // be settled before `hyphen_to_dash` turns «из - за» into a dash.
+            kind: Kind::Replace,
+            steps: vec![
+                tpl(r"(?i)\b(из)(?:[ \t]*[-–][ \t]*|[ \t]+)(за|под)\b", "${1}-${2}"),
+                // The same for the rarer, poetic «по-над» and «по-за» («по-над рекой», «по-за домом»); the closing `\b`
+                // keeps «по надписи» and «по заявке» intact.
+                tpl(r"(?i)\b(по)(?:[ \t]*[-–][ \t]*|[ \t]+)(над|за)\b", "${1}-${2}"),
+            ],
+        },
+        Rule {
+            id: "hyphen_one_sided", group: G_SYMBOLS,
+            title: "Однобокий дефис: «двух-\u{A0}и трёх…», «когда- то» → «когда-то»", class: Punct, presets: FROM_PROOF,
+            // Runs before `hyphen_to_dash` and `orphan_hyphen`, so that the certain cases are settled first.
+            kind: Kind::Replace,
+            steps: vec![
+                // 1. A hanging hyphen before «и», «или», «либо» («двух- и трёхколёсные») stays a hyphen and is tied
+                //    to the conjunction with a no-break space, so that the line never breaks right after «двух-».
+                tpl(r"([а-яА-ЯёЁ])-[ \t]+((?i:и|или|либо)\b)", "${1}-\u{A0}${2}"),
+                // 2. A one-sided hyphen before a particle is glued: «когда- то», «зачем -то», «всё- таки».
+                tpl(r"([а-яА-ЯёЁ])(?:-[ \t]+|[ \t]+-)((?i:то|либо|нибудь|ка|кась|таки)\b)", "${1}-${2}"),
+            ],
+        },
+        Rule {
+            id: "hyphen_taki", group: G_SYMBOLS, title: "«-таки»: «всё-таки», «опять-таки», но «он таки пришёл»",
+            class: Other, presets: FROM_PROOF,
+            // The particle takes a hyphen after adverbs, particles, and verbs («добился-таки»), but is written apart
+            // after pronouns and nouns («он таки пришёл»). Verbs cannot be recognised by a regex, so the hyphen is
+            // only added after the adverbs that form fixed compounds with «-таки».
+            kind: Kind::Replace,
+            steps: vec![
+                tpl(r"(?i)\b(всё|так|опять|довольно|прямо|вновь|снова|наконец)[ \t]+(таки)\b", "${1}-${2}"),
+                // A personal pronoun in any case (я, меня, мне, мной, мною, ты, тебя, тебе, тобой, он, его, него, ему,
+                // нему, им, ним, нём, она, её, неё, ей, ней, ею, нею, оно, мы, нас, нам, нами, вы, вас, вам, вами,
+                // они, их, них, ими, ними), a hyphen with optional spaces, and «таки»: the hyphen goes.
+                tpl(
+                    r"(?i)\b(я|меня|мне|мной|мною|ты|тебя|тебе|тобой|тобою|он|она|оно|они|н?его|н?ему|н?им|нём|н?её|н?ей|н?ею|мы|вы|нас|вас|нам|вам|нами|вами|н?их|н?ими)[ \t]*-[ \t]*(таки)\b",
+                    "${1} ${2}",
+                ),
+            ],
+        },
+        Rule {
+            id: "orphan_hyphen", group: G_SYMBOLS, title: "Прочие однобокие дефисы «слово- слово» → тире?", class: Punct,
+            presets: FROM_PROOF,
+            // A hyphen touching one word and separated from the other by spaces, after the certain cases above are
+            // settled. Ambiguous: by default (CLAUDE.md) it is a dash, but it may be a hyphen with a typo.
+            kind: Kind::Ambiguous,
+            // Any dash-like character counts: hyphen, en dash, figure dash (U+2012), minus (U+2212).
+            steps: vec![
+                tpl(r"([а-яА-ЯёЁ])[-–‒−][ \t]+([а-яА-ЯёЁ])", "${1}\u{A0}— ${2}"),
+                tpl(r"([а-яА-ЯёЁ])[ \t]+[-–‒−]([а-яА-ЯёЁ])", "${1}\u{A0}— ${2}"),
+            ],
+        },
+        Rule {
+            id: "dash_between_letters", group: G_STRICT_AMB, title: "Тире или минус между строчными буквами → дефис?",
+            class: Punct, presets: STRICT_ONLY,
+            // «чёрно—белый», «что–то»: a dash-like character glued between two lower-case letters is most likely a
+            // hyphen. A capital after it («Бойля—Мариотта») is a joint name and is not matched.
+            kind: Kind::Ambiguous,
+            steps: vec![tpl(r"([а-яё])[–‒—−]([а-яё])", "${1}-${2}")],
+        },
+        Rule {
+            id: "phone_numbers", group: G_SYMBOLS, title: "Телефоны: «+7 (495) 123-45-67», «+380 44 123-45-67», «8 029 123-45-67»",
+            class: Punct, presets: FROM_PUNCT,
+            // Russian, Ukrainian, and Belarusian numbers, with the country code or the national prefix (see
+            // `phone_pattern`), and local numbers «123-45-67», «12-34-56» joined by hyphens or dashes. The grouping
+            // chosen by the author is kept; dashes inside become hyphens, spaces become no-break, and brackets
+            // around the area code get spaces: «+7(495)123–45–67» → «+7 (495) 123-45-67», unbreakable.
+            // Runs before the ranges, so that «555–35–35» is no range and «495 123» no thousands.
+            kind: Kind::Replace,
+            steps: vec![
+                func(&phone_pattern(), phone_fix),
+                // A local number: two or three digits and two pairs, joined by hyphens or dashes (spaces around them
+                // allowed). The guard before it (captured and put back) must not be a digit, a no-break space, «+»,
+                // «)», a dash, «.», «,», or «/», so that the tail of a number handled above is not matched again.
+                func(
+                    r"(^|[^\d\u{A0}+)\-–‒−—.,/])(\d{2,3}[ \t]*[-–‒−—][ \t]*\d{2}[ \t]*[-–‒−—][ \t]*\d{2})\b",
+                    local_phone_fix,
+                ),
+            ],
+        },
+        Rule {
+            id: "year_range", group: G_SYMBOLS, title: "Диапазон лет «1991–1999» через короткое тире", class: Punct,
+            presets: FROM_PUNCT,
+            // Two four-digit numbers joined by a hyphen or any dash, with optional spaces: an en dash without spaces.
+            kind: Kind::Replace,
+            steps: vec![tpl(r"\b(\d{4})[ \t]*[-–—][ \t]*(\d{4})\b", "${1}–${2}")],
+        },
+        Rule {
+            id: "roman_range", group: G_SYMBOLS, title: "Диапазон веков «XIX–XX\u{A0}вв.» через короткое тире", class: Punct,
+            presets: FROM_PUNCT,
+            // Two Roman numerals (Latin I, V, X, L, C as whole words) joined by a hyphen or any dash with optional
+            // spaces, followed by «в.», «вв.», «век…», or «столет…» (captured as group 3 together with its spaces).
+            // The trailing word is required: without it «C - D» or «I - V» in an English text would be caught too.
+            kind: Kind::Replace,
+            steps: vec![tpl(
+                r"\b([IVXLC]+)[ \t]*[-–—][ \t]*([IVXLC]+)([ \t\u{A0}]*(?:вв?\.|век|столет))",
+                "${1}–${2}${3}",
+            )],
+        },
+        Rule {
+            id: "number_range", group: G_SYMBOLS, title: "Диапазон чисел «5-10» → «5–10» (не телефоны и даты)",
+            class: Punct, presets: FROM_PROOF,
+            // (^|[^\d\-])   a start or a character that is neither a digit nor a hyphen (captured and put back);
+            // ([1-9]\d*)-([1-9]\d*)   two numbers without leading zeros joined by a hyphen;
+            // ($|[^\d\-])   an end or, again, neither a digit nor a hyphen.
+            // The guards exclude chains such as phone numbers «555-35-35» and ISO dates «2024-12-05». The step is
+            // repeated because the trailing guard character is consumed: «1-2,3-4» needs a second pass for «3-4».
+            kind: Kind::Replace,
+            steps: vec![
+                tpl(r"(^|[^\d\-])([1-9]\d*)-([1-9]\d*)($|[^\d\-])", "${1}${2}–${3}${4}"),
+                tpl(r"(^|[^\d\-])([1-9]\d*)-([1-9]\d*)($|[^\d\-])", "${1}${2}–${3}${4}"),
+            ],
+        },
+        Rule {
+            id: "hyphen_to_dash", group: G_SYMBOLS, title: "Дефис между пробелами → тире", class: Punct,
+            presets: FROM_PUNCT,
+            kind: Kind::Replace,
+            steps: vec![
+                // A dash-like sign opening a line is a dialogue dash, followed by a no-break space: one to three
+                // hyphens need a space after them («-то» from a broken line is not dialogue), an en dash, figure dash,
+                // minus, or em dash may be glued to the word. A digit after it («−5 °C») is a number, not dialogue.
+                tpl(r"(?m)^[ \t]*(?:-{1,3}[ \t]+|[–‒−—][ \t]*)([^\s\d\-–‒−—])", "—\u{A0}${1}"),
+                // Between two numbers only an en dash without spaces is right: «5 - 9», «5 — 9», «5–9», «5 –9» →
+                // «5–9». A spaced hyphen or any dash counts (an unspaced hyphen «5-9» is left to `number_range`);
+                // the minus sign «−» is meant as a minus and is left alone. In LaTeX formulae are protected.
+                tpl(r"(\d)(?:[ \t]+-{1,3}[ \t]+|[ \t]*[–‒—][ \t]*)(\d)", "${1}–${2}"),
+                // One to three hyphens, an en dash, or a figure dash surrounded by spaces after a word: an em dash.
+                tpl(r"(\S)[ \t]+(?:-{1,3}|[–‒])[ \t]+", "${1} — "),
+                // The same at the end of a line (the verse form, «Тире в конце строки»): a hyphen at a line end that
+                // is separated from the word by a space cannot be a word-break hyphen, which is always glued.
+                tpl(r"(?m)(\S)[ \t]+(?:-{1,3}|[–‒])[ \t]*$", "${1} —"),
+                // A minus surrounded by spaces is a dash only between letters; between numbers it is a minus.
+                tpl(r"(\p{L})[ \t]+−[ \t]+(\p{L})", "${1} — ${2}"),
+                // An em dash glued to one word only: «слово— слово», «слово —слово» get their missing space.
+                tpl(r"(\S)—[ \t]+", "${1} — "),
+                tpl(r"(\S)[ \t]+—(\S)", "${1} — ${2}"),
+            ],
+        },
+        Rule {
+            id: "symbols", group: G_SYMBOLS, title: "Символы: (c) и (с) ©, (r) ®, (tm) ™, +- и -+ ±", class: Other,
+            presets: FROM_PROOF,
+            kind: Kind::Replace,
+            steps: vec![
+                // «(c)», the Cyrillic «(с)» typed by mistake, either case, with an optional space inside: «( c )».
+                tpl(r"(?i)\([ \t]?[cс][ \t]?\)", "©"),
+                tpl(r"(?i)\(r\)", "®"),
+                tpl(r"(?i)\(tm\)", "™"),
+                // «+-» or «-+» before a number, with an optional space between: «-+ 3» → «±3». The reversed form is
+                // accepted only before a digit, lest an ASCII frame «--+--» be spoilt.
+                tpl(r"(?:\+-|-\+)[ \t]?(\d)", "±${1}"),
+                // Any other «+-» is a plus-minus too (alone in a table cell), unless another «+», «-», or «>» is
+                // glued to it: «--+--» is an ASCII frame and «+->» an arrow.
+                tpl(r"(?m)(^|[^+\-])\+-($|[^+\->])", "${1}±${2}"),
+            ],
+        },
+        Rule {
+            id: "smileys_proposed", group: G_SYMBOLS, title: "Смайлики «:)», «;-(», «:D», «))», «(((» — удалить?",
+            class: Punct, presets: PROOF_ONLY,
+            // [ \t]*                      the spaces before the face, which go with it;
+            // [:;]-?(?:[()\[\]]+|[DРP]\b) eyes, an optional nose, and a mouth of brackets or a letter D, Р, P;
+            // \){2,}|\({2,}               or a bare run of brackets, the Runet's «))» and «(((».
+            // `smiley_remover` keeps the brackets a run may close (or open) on its line, «(см. (рис. 1))», and a face
+            // glued to a letter, «Внимание:(см. ниже)». In mode 3 each place is only offered; in mode 4 see below.
+            kind: Kind::Ambiguous,
+            steps: vec![contextual(r"[ \t]*(?:[:;]-?(?:[()\[\]]+|[DРP]\b)|\){2,}|\({2,})", smiley_remover)],
+        },
+        Rule {
+            id: "smileys_removed", group: G_SYMBOLS, title: "Смайлики «:)», «;-(», «:D», «))», «(((» — удалить без вопросов",
+            class: Punct, presets: STRICT_ONLY,
+            // The same pattern and the same decisions as `smileys_proposed`, applied at once.
+            kind: Kind::Replace,
+            steps: vec![contextual(r"[ \t]*(?:[:;]-?(?:[()\[\]]+|[DРP]\b)|\){2,}|\({2,})", smiley_remover)],
+        },
+        Rule {
+            id: "multiplication", group: G_SYMBOLS, title: "Знак умножения: «3x4», «3 * 4», «3 Х 4» → «3\u{202F}×\u{202F}4»",
+            class: Other, presets: FROM_PUNCT,
+            // (^|[^\p{L}\d.,])            a guard: no letter or number glued on the left («SP2 x64» is no product);
+            // (\d+(?:[.,]\d+)?)          the left factor, possibly a decimal fraction;
+            // ([ \t\u{A0}]*)([xхXХ*×])([ \t\u{A0}]*)   the sign — Latin or Cyrillic «x», «*», or «×» — with spaces;
+            // (\d+(?:[.,]\d+)?)          the right factor;
+            // ([^A-WYZa-wyz\d]|$)        no Latin letter but «x» after it (a Cyrillic unit «10x20см» is welcome),
+            //                            so that the hexadecimal «0x1F» is no product either.
+            // The sign becomes «×» between two narrow no-break spaces. The step runs twice, because the guard after
+            // the right factor is consumed: «3x4x5» needs a second pass for «4x5».
+            kind: Kind::Replace,
+            steps: vec![
+                func(r"(^|[^\p{L}\d.,])(\d+(?:[.,]\d+)?)([ \t\u{A0}]*)([xхXХ*×])([ \t\u{A0}]*)(\d+(?:[.,]\d+)?)([^A-WYZa-wyz\d]|$)", multiplication),
+                func(r"(^|[^\p{L}\d.,])(\d+(?:[.,]\d+)?)([ \t\u{A0}]*)([xхXХ*×])([ \t\u{A0}]*)(\d+(?:[.,]\d+)?)([^A-WYZa-wyz\d]|$)", multiplication),
+            ],
+        },
+        Rule {
+            id: "unit_powers", group: G_SYMBOLS, title: "Квадратные и кубические единицы: «5 м2» → «5 м²», «см^3» → «см³»",
+            class: Other, presets: FROM_PROOF,
+            // A digit, optional spaces, an optional metric prefix (мк, м, с, д, к) and «м» (captured together as
+            // group 1), an optional caret, and the power 2 or 3 standing alone (`\b` stops at «м23» and «м2а»).
+            kind: Kind::Replace,
+            steps: vec![
+                tpl(r"(\d[ \t\u{A0}]*(?:мк|м|с|д|к)?м)\^?2\b", "${1}²"),
+                tpl(r"(\d[ \t\u{A0}]*(?:мк|м|с|д|к)?м)\^?3\b", "${1}³"),
+            ],
+        },
+        Rule {
+            id: "degrees", group: G_SYMBOLS, title: "Градусы: «20°С», «20 ° c» → «20\u{202F}°C» (латинская C), «°F»",
+            class: Other, presets: FROM_PUNCT,
+            // (\d)                       the last digit of the temperature;
+            // [ \t\u{A0}\u{202F}]*       any spaces, ordinary or special, between it and the sign;
+            // °[ \t]*                    the degree sign, possibly with a space typed after it;
+            // ([CcСсFf])\b               the scale as a whole word: the Latin «C», the Cyrillic «С» (a frequent slip),
+            //                            or Fahrenheit. «45°» (an angle) has no letter and is not touched.
+            // The replacement puts a narrow no-break space before «°» and the Latin capital after it.
+            kind: Kind::Replace,
+            steps: vec![func(r"(\d)[ \t\u{A0}\u{202F}]*°[ \t]*([CcСсFf])\b", degrees_replacement)],
+        },
+        Rule {
+            id: "math_signs", group: G_SYMBOLS, title: "«<=» ≤, «>=» ≥, «!=» ≠, «~=» ≈, «->» →, «<-» ←", class: Other,
+            presets: FROM_PROOF,
+            // Each sign between two non-space characters, with optional spaces around it, becomes the proper symbol
+            // with a no-break space before it and an ordinary one after it, as in the original Python typographer.
+            // ([^\s<>=!~])   the character before is no part of a longer operator («<=>», «==»);
+            // ([^\s<>=])     nor is the character after. Formulae in LaTeX are protected and never reach this rule.
+            kind: Kind::Replace,
+            steps: vec![
+                tpl(r"([^\s<>=!~])[ \t]*<=[ \t]*([^\s<>=])", "${1}\u{A0}≤ ${2}"),
+                tpl(r"([^\s<>=!~])[ \t]*>=[ \t]*([^\s<>=])", "${1}\u{A0}≥ ${2}"),
+                tpl(r"([^\s<>=!~])[ \t]*!=[ \t]*([^\s<>=])", "${1}\u{A0}≠ ${2}"),
+                tpl(r"([^\s<>=!~])[ \t]*~=[ \t]*([^\s<>=])", "${1}\u{A0}≈ ${2}"),
+                // «<-» or «<--», not part of «<->» or «<-->» (the character after is no «-» or «>»).
+                tpl(r"([^\s<>\-])[ \t]*<--?[ \t]*([^\s\->])", "${1}\u{A0}← ${2}"),
+                // «->» or «-->», not preceded by another «-» or «<» and not followed by «<» or «>».
+                tpl(r"([^\s<>\-])[ \t]*-?->[ \t]*([^\s<>])", "${1}\u{A0}→ ${2}"),
+            ],
+        },
+        Rule {
+            id: "bullet_lines", group: G_SYMBOLS, title: "«* » в начале строки → маркер списка «• »", class: Other,
+            presets: FROM_PROOF,
+            // (?m)^\*[ \t]+   an asterisk opening a line and followed by a space; «**жирный**» and a footnote
+            // «слово*» are not matched.
+            kind: Kind::Replace,
+            steps: vec![tpl(r"(?m)^\*[ \t]+", "• ")],
+        },
+        Rule {
+            id: "primes", group: G_SYMBOLS, title: "Штрихи после чисел: «12''» → «12″», «5'30''» → «5′30″»", class: Other,
+            presets: FROM_PROOF,
+            kind: Kind::Replace,
+            steps: vec![
+                // (\d)''   two apostrophes after a digit: a double prime (inches, seconds). `double_prime_replacer`
+                // spares the closing quote of a LaTeX-style quotation «``в 1995''».
+                contextual(r"(\d)''", double_prime_replacer),
+                // (\d)'([ \t]?\d+″)   an apostrophe between a number and seconds already turned into «″»: a prime.
+                tpl(r"(\d)'([ \t]?\d+″)", "${1}′${2}"),
+            ],
+        },
+        Rule {
+            id: "fractions", group: G_SYMBOLS, title: "Дроби со своим знаком в Юникоде: «1/2» → «½», «3/4» → «¾», «1/3» → «⅓»…",
+            class: Other, presets: FROM_PROOF,
+            // (\d{1,2})/(\d{1,2})   a numerator and a denominator; `fraction_replacer` takes only those with a Unicode
+            // vulgar fraction (½ ⅓ ⅔ ¼ ¾ ⅕ ⅖ ⅗ ⅘ ⅙ ⅚ ⅐ ⅛ ⅜ ⅝ ⅞ ⅑ ⅒) standing on their own: not in «1/2/2024», «11/2»,
+            // «1,1/2», or «1/2.5».
+            kind: Kind::Replace,
+            steps: vec![contextual(r"(\d{1,2})/(\d{1,2})", fraction_replacer)],
+        },
+        Rule {
+            id: "apostrophe", group: G_PUNCT, title: "Машинописный апостроф ' → ’", class: Punct, presets: FROM_PUNCT,
+            // Only the letter before the apostrophe is captured, so that «rock'n'roll» is fixed in one pass: a
+            // pattern capturing the letter after it too would swallow the «n» and miss the second apostrophe.
+            kind: Kind::Replace,
+            steps: vec![tpl(r"(\p{L})'", "${1}’")],
+        },
+        Rule {
+            id: "english_quotes", group: G_PUNCT, title: "Английские кавычки “…” и ”…” → по русским правилам",
+            class: Punct, presets: FROM_PUNCT,
+            // An opening “ or ” (InDesign), any text without other quotes or a line break, and a closing ”. The pair
+            // becomes straight quotes, and the `quotes` rule right after it chooses «» or „“ by the nesting depth.
+            kind: Kind::Replace,
+            steps: vec![tpl(r#"[“”]([^“”„"«»\n]*)”"#, r#""${1}""#)],
+        },
+        Rule {
+            id: "quotes", group: G_PUNCT, title: "Прямые кавычки → «ёлочки» и „лапки“ по уровню", class: Punct,
+            presets: FROM_PUNCT,
+            // Every straight quote; the replacer weighs all quotes of its line at once (see `quotes_resolver`) and
+            // replaces them only if the line resolves unambiguously. The others are left to `quotes_unresolved`.
+            kind: Kind::Replace,
+            steps: vec![contextual(r#"""#, quotes_resolver)],
+        },
+        Rule {
+            id: "quotes_unresolved", group: G_PUNCT, title: "Прямые кавычки, которые не удалось расставить: «» или „“?",
+            class: Punct, presets: FROM_PUNCT,
+            // The straight quotes that `quotes` left (an odd number in a line, quotes between spaces, a quotation
+            // spanning lines) are offered one by one with the best guess of a simple depth counter:
+            //   (?P<pre>^|[\s(\[«„/—–>-])?" a straight quote; after a line start, a space, an opening bracket, a
+            //                               dash, or the end of an HTML tag it opens a quotation, otherwise closes;
+            //   (?P<open>[«„]), (?P<close>[»“])   existing typographic quotes, counted to keep the depth right.
+            kind: Kind::Ambiguous,
+            steps: vec![stateful(r#"(?m)(?P<pre>^|[\s(\[«„/—–>-])?"|(?P<open>[«„])|(?P<close>[»“])"#, quotes_replacer)],
+        },
+        Rule {
+            id: "space_around_brackets", group: G_PUNCT, title: "Пробел перед «(», «« » и после «)», «» »: оценка«отл.» → оценка «отл.»",
+            class: Space, presets: FROM_PUNCT,
+            kind: Kind::Replace,
+            steps: vec![
+                // A letter or digit glued to an opening guillemet or low quote, and a closing guillemet glued to a
+                // letter or digit: the missing space is inserted. The quotes rule has already decided which is which.
+                tpl(r"([\p{L}\d])([«„])", "${1} ${2}"),
+                tpl(r"(»)([\p{L}\d])", "${1} ${2}"),
+                // A Cyrillic letter glued to a bracket whose content contains a space: «текст(см. выше)». A content
+                // without spaces is left alone, since «студент(ка)» and «f(x)» are written so on purpose.
+                // `[^()\n]*[ \t][^()\n]*` is the content: no brackets or line breaks, at least one space or tab.
+                tpl(r"([А-ЯЁа-яё])\(([^()\n]*[ \t][^()\n]*)\)", "${1} (${2})"),
+                tpl(r"\(([^()\n]*[ \t][^()\n]*)\)([А-ЯЁа-яё])", "(${1}) ${2}"),
+                // A list number or letter at a line start, glued to the text after its bracket: «1)Текст», «а)текст».
+                tpl(r"(?m)^([0-9]{1,2}|[а-яa-z])\)([А-ЯЁа-яё])", "${1}) ${2}"),
+            ],
+        },
+        Rule {
+            id: "period_before_quote", group: G_PUNCT, title: "Точка после кавычки: «Привет.» → «Привет».", class: Punct,
+            presets: FROM_PUNCT,
+            // A word (or a digit), a full stop, closing quotes, and possibly a full stop already after them. In Russian
+            // the full stop goes after the closing quote. The function keeps abbreviations such as «т. д.» and «др.»,
+            // whose dot belongs to the word.
+            kind: Kind::Replace,
+            steps: vec![func(r"(\p{L}+|\d)\.([»“]+)\.?", period_quote_replacement)],
+        },
+        Rule {
+            id: "dedupe_punct", group: G_PUNCT, title: "Удвоенные «,,», «;;», «::» и «?», «!», «…» по обе стороны кавычки",
+            class: Punct, presets: FROM_PUNCT,
+            kind: Kind::Replace,
+            steps: vec![
+                tpl(r",{2,}", ","),
+                tpl(r";{2,}", ";"),
+                // A doubled colon after a word, before a space or the end of a line: «Итак:: начнём». Code such as
+                // «std::vector» or the IPv6 «fe80::1» has no space after the colons and stays as it is.
+                tpl(r"(?m)([\p{L}\d]):{2,}([ \t]|$)", "${1}:${2}"),
+                // The same «?», «!», or «…» both before and after closing quotes: the outer one goes, «Он спросил:
+                // «Ты придёшь?»?» → «…придёшь?»». The `regex` crate has no back-references (`([?!…])[»“]+\1`), so each
+                // sign is written out. Different signs («Я приду!»?) are both kept, as the rules prescribe.
+                tpl(r"\?([»“]+)\?", "?${1}"),
+                tpl(r"!([»“]+)!", "!${1}"),
+                tpl(r"…([»“]+)…", "…${1}"),
+            ],
+        },
+        Rule {
+            id: "ampersand_spaces", group: G_PUNCT, title: "Пробелы вокруг «&»: «Smith&Wesson» → «Smith & Wesson», но «AT&T»",
+            class: Space, presets: FROM_PUNCT,
+            // (\p{L}{3,})[ \t]*&[ \t]*(\p{L}{3,})   three or more letters on either side of the ampersand, so that
+            //                                       «AT&T» and «M&M’s» keep their glued form;
+            // ([^;\p{L}]|$)                         and no «;» after them: «&nbsp;» in a plain text is an entity.
+            kind: Kind::Replace,
+            steps: vec![tpl(r"(?m)(\p{L}{3,})[ \t]*&[ \t]*(\p{L}{3,})([^;\p{L}]|$)", "${1} & ${2}${3}")],
+        },
+        Rule {
+            id: "space_before_punct", group: G_PUNCT, title: "Убрать пробелы перед знаками и внутри скобок",
+            class: Space, presets: FROM_PUNCT,
+            kind: Kind::Replace,
+            steps: vec![
+                // Spaces before a comma, full stop, semicolon, colon, !, ?, ellipsis, or a closing bracket/quote.
+                tpl(r"[ \t]+([,.;:!?…)\]»“])", "${1}"),
+                // Spaces after an opening bracket or quote.
+                tpl(r"([(\[«„])[ \t]+", "${1}"),
+            ],
+        },
+        Rule {
+            id: "space_after_punct", group: G_PUNCT, title: "Добавить пробел после знаков препинания", class: Space,
+            presets: FROM_PUNCT,
+            kind: Kind::Replace,
+            steps: vec![
+                // A comma, semicolon, !, or ? glued to a Cyrillic letter: «"Привет",мир» → «"Привет", мир». Latin
+                // letters are left alone so that URLs such as «page?id=1» survive. Babel macros such as `",` are
+                // safe when `protect_babel_quotes` is on: protected text is skipped by every rule.
+                tpl(r"([,;!?])([А-ЯЁа-яё])", "${1} ${2}"),
+                // A colon between a letter or digit and a Cyrillic letter («Шурупчики:начало»), but not «12:30».
+                tpl(r"([\p{L}\d]):([А-ЯЁа-яё])", "${1}: ${2}"),
+                // A full stop after two lower-case letters glued to a capital: a missing space between sentences.
+                // Two letters are required so that initials («А.С.») are not split here.
+                tpl(r"([а-яё]{2})\.([А-ЯЁ])", "${1}. ${2}"),
+                // A full stop, comma, semicolon, colon, «!», or «?» after two lower-case Cyrillic letters, glued to a
+                // digit: «Всё.453-им» → «Всё. 453-им», «рис.3» → «рис. 3». Digits on both sides («1,5», «12:30»)
+                // are never touched, and two letters again spare single-letter abbreviations.
+                tpl(r"([а-яё]{2}[.,;:!?])(\d)", "${1} ${2}"),
+            ],
+        },
+        Rule {
+            id: "percent_thin_space", group: G_PUNCT, title: "Тонкий неразрывный пробел перед «%»: «69\u{202F}%»",
+            class: Space, presets: FROM_SPACES,
+            kind: Kind::Replace,
+            steps: vec![
+                // A digit, any ordinary or no-break spaces (possibly none), and «%».
+                tpl(r"(\d)[ \t\u{A0}]*%", "${1}\u{202F}%"),
+                // Spaces before «%» elsewhere.
+                tpl(r"[ \t\u{A0}]+%", "\u{202F}%"),
+                // LaTeX input keeps the escaped percent `\%`: «5 \%» → «5\,\%».
+                tpl(r"(\d)[ \t\u{A0}]*\\%", "${1}\u{202F}\\%"),
+            ],
+        },
+        // ── 3. Proofreading ──────────────────────────────────────────────────────────────────────────────────────
+        Rule {
+            id: "numeral_endings", group: G_PROOF, title: "Окончания числительных: «1-ый» → «1-й»", class: Other,
+            presets: FROM_PROOF,
+            // A digit, an optional hyphen, an optional consonant from the stem, the ending, and a word boundary.
+            // The endings follow Zaliznyak's declension types; each pair maps a full ending to its short form.
+            kind: Kind::Replace,
+            steps: vec![
+                // Type 1a: 1, 4, 1000 (первый, четвёртый, тысячный).
+                tpl(r"(?i)([0-9])-?[твн]?ый\b", "${1}-й"),
+                tpl(r"(?i)([0-9])-?[твн]?ого\b", "${1}-го"),
+                tpl(r"(?i)([0-9])-?[твн]?ому\b", "${1}-му"),
+                tpl(r"(?i)([0-9])-?[твн]?[ыо]м\b", "${1}-м"),
+                tpl(r"(?i)([0-9])-?[твн]?ая\b", "${1}-я"),
+                tpl(r"(?i)([0-9])-?[твн]?ой\b", "${1}-й"),
+                tpl(r"(?i)([0-9])-?[твн]?[оу]ю\b", "${1}-ю"),
+                tpl(r"(?i)([0-9])-?[твн]?ое\b", "${1}-е"),
+                tpl(r"(?i)([0-9])-?[твн]?ые\b", "${1}-е"),
+                tpl(r"(?i)([0-9])-?[твн]?ых\b", "${1}-х"),
+                tpl(r"(?i)([0-9])-?[твн]?ым(и?)\b", "${1}-м${2}"),
+                // Type 1b: 2, 6, 7 (второй, шестой, седьмой).
+                tpl(r"(?i)([0-9])-?[ртм]?ой\b", "${1}-й"),
+                tpl(r"(?i)([0-9])-?[ртм]?ого\b", "${1}-го"),
+                tpl(r"(?i)([0-9])-?[ртм]?ому\b", "${1}-му"),
+                tpl(r"(?i)([0-9])-?[ртм]?[ыо]м\b", "${1}-м"),
+                tpl(r"(?i)([0-9])-?[ртм]?ая\b", "${1}-я"),
+                tpl(r"(?i)([0-9])-?[ртм]?[оу]ю\b", "${1}-ю"),
+                tpl(r"(?i)([0-9])-?[ртм]?ое\b", "${1}-е"),
+                tpl(r"(?i)([0-9])-?[ртм]?ые\b", "${1}-е"),
+                tpl(r"(?i)([0-9])-?[ртм]?ых\b", "${1}-х"),
+                tpl(r"(?i)([0-9])-?[ртм]?ым(и?)\b", "${1}-м${2}"),
+                // Type 6*a: 3 (третий).
+                tpl(r"(?i)([0-9])-?т?ий\b", "${1}-й"),
+                tpl(r"(?i)([0-9])-?т?ь?е?го\b", "${1}-го"),
+                tpl(r"(?i)([0-9])-?т?ь?ему\b", "${1}-му"),
+                tpl(r"(?i)([0-9])-?т?ь?[еи]м\b", "${1}-м"),
+                tpl(r"(?i)([0-9])-?т?ья\b", "${1}-я"),
+                tpl(r"(?i)([0-9])-?т?ь?ей\b", "${1}-й"),
+                tpl(r"(?i)([0-9])-?т?ь?е?ю\b", "${1}-ю"),
+                tpl(r"(?i)([0-9])-?т?ье\b", "${1}-е"),
+                tpl(r"(?i)([0-9])-?т?ьи\b", "${1}-и"),
+                tpl(r"(?i)([0-9])-?т?ь?их\b", "${1}-х"),
+                tpl(r"(?i)([0-9])-?т?ь?им\b", "${1}-м"),
+                tpl(r"(?i)([0-9])-?т?ь?и?ми\b", "${1}-ми"),
+                // Blunders: doubled vowels that no declension type has: «3-яя», «3-тьюю», «3-ее», «3-ии».
+                tpl(r"(?i)([0-9])-?т?ь?яя\b", "${1}-я"),
+                tpl(r"(?i)([0-9])-?т?ь?юю\b", "${1}-ю"),
+                tpl(r"(?i)([0-9])-?т?ь?ее\b", "${1}-е"),
+                tpl(r"(?i)([0-9])-?т?ии\b", "${1}-и"),
+            ],
+        },
+        Rule {
+            id: "third_blunders", group: G_PROOF, title: "«третия», «третею», «третеей» → «третья», «третью», «третьей»",
+            class: Other, presets: FROM_PROOF,
+            kind: Kind::Replace,
+            steps: vec![
+                // «трет» without the soft sign, a wrong «е» or «и», and an ending of «третий»: the soft sign replaces
+                // the vowel. Every correct form has «ь» right after «трет», so it never matches; «третий» itself
+                // ends in «й», which is not in the list, and «трети», «третей» (forms of «треть») have no extra vowel.
+                tpl(r"\b([тТ]рет)[еи](я|ю|е|и|его|ему|ей|ем|им|их|ими)\b", "${1}ь${2}"),
+                // «трет» with the soft sign and a superfluous vowel before «я», «е», «и»: «третьея» → «третья».
+                // «ю» is not in the list, since «третьею» is a correct instrumental form.
+                tpl(r"\b([тТ]реть)[еи](я|е|и)\b", "${1}${2}"),
+            ],
+        },
+        Rule {
+            id: "abbreviation_dots", group: G_PROOF, title: "Точки в сокращениях: «шт.», но «млн», «млрд»",
+            class: Other, presets: FROM_PROOF,
+            kind: Kind::Replace,
+            steps: vec![
+                // «шт» not preceded or followed by a Cyrillic letter (or followed by a dot) receives its dot.
+                // `(?i:…)` makes only the abbreviation case-insensitive («ШТ», «Шт»), not the guards around it.
+                tpl(r"(^|[^а-яА-ЯёЁ])((?i:шт))([^.а-яА-ЯёЁ]|$)", "${1}${2}.${3}"),
+                // «млн.»/«млрд.» followed by a lower-case word lose the dot; before a capital it ends the sentence.
+                tpl(r"\b((?i:млн|млрд))\.([ \t\u{A0}]+[а-яё])", "${1}${2}"),
+            ],
+        },
+        Rule {
+            id: "internet_lowercase", group: G_PROOF, title: "«Интернет» → «интернет» в середине предложения", class: Other,
+            presets: STRICT_ONLY,
+            // A letter, digit, or one of «,;:)»» and spaces before the word: the word is inside a sentence, where the
+            // dictionary spelling is lower-case. After a full stop or at a line start the capital stays.
+            kind: Kind::Replace,
+            steps: vec![tpl(r"([\p{L}\d,;:)»][ \t\u{A0}]+)Интернет", "${1}интернет")],
+        },
+        Rule {
+            id: "navernoe", group: G_PROOF, title: "«наверное» → «наверно»", class: Other, presets: STRICT_ONLY,
+            kind: Kind::Replace,
+            steps: vec![tpl(r"\b([Нн])аверное\b", "${1}аверно")],
+        },
+        Rule {
+            id: "rubles", group: G_PROOF, title: "«5 р.» → «5\u{A0}руб.»", class: Other, presets: STRICT_ONLY,
+            // Only after a number: «р. Волга» is a river.
+            kind: Kind::Replace,
+            steps: vec![tpl(r"(\d)[ \t\u{A0}]*р\.", "${1}\u{A0}руб.")],
+        },
+        Rule {
+            id: "hash_numero_proposed", group: G_PROOF, title: "Решётка в значении номера: «#5» → «№\u{202F}5»?",
+            class: Other, presets: PROOF_ONLY,
+            // ([ \t\u{A0}(«„])#   a hash after a space, a bracket, or an opening quote — not «C#», not «&#…;», and not
+            //                     a Markdown heading «# 1. …» at the start of a line;
+            // [ \t\u{A0}\u{202F}]*(\d)   optional spaces and a digit. Mode 3 only offers; mode 4 replaces (below).
+            kind: Kind::Ambiguous,
+            steps: vec![tpl(r"([ \t\u{A0}(«„])#[ \t\u{A0}\u{202F}]*(\d)", "${1}№\u{202F}${2}")],
+        },
+        Rule {
+            id: "hash_numero", group: G_PROOF, title: "Решётка в значении номера: «#5» → «№\u{202F}5» без вопросов",
+            class: Other, presets: STRICT_ONLY,
+            kind: Kind::Replace,
+            steps: vec![tpl(r"([ \t\u{A0}(«„])#[ \t\u{A0}\u{202F}]*(\d)", "${1}№\u{202F}${2}")],
+        },
+        Rule {
+            id: "currency_after_number", group: G_PROOF, title: "Знак валюты после числа: «$200» → «200\u{A0}$», «€5 млн» → «5\u{A0}млн\u{A0}€»",
+            class: Other, presets: FROM_PROOF,
+            // (^|[^\p{L}\d])        not glued to a word or number on the left («US$10» stays);
+            // ([CURRENCY])          a currency sign (see `CURRENCY_SIGNS`);
+            // [ \t\u{A0}\u{202F}]?  an optional space;
+            // (\d+(?:[ \u{A0}\u{202F}]\d{3})*(?:[.,]\d+)?)   the amount, with groups of thousands and a fraction;
+            // (?:[ \t\u{A0}]+(тыс\.|млн\b|млрд\b|трлн\b))?   an optional multiplier, which stays with the number;
+            // ($|[^\d.,]|[.,](?:[^\d]|$))   and then no more digits: «$1,000,000» (American groups) is left alone.
+            // Russian reads «двести долларов», so the sign follows the number, tied to it by a no-break space.
+            kind: Kind::Replace,
+            // The tail guard may swallow the «, » before the next amount, so the step runs twice: «$1, $2».
+            steps: vec![func(r"(^|[^\p{L}\d])([$€£¥₽₴₸₹₩₪₺₼₾₿¢₱₫₦₮])[ \t\u{A0}\u{202F}]?(\d+(?:[ \u{A0}\u{202F}]\d{3})*(?:[.,]\d+)?)(?:[ \t\u{A0}]+(тыс\.|млн\b|млрд\b|трлн\b))?($|[^\d.,]|[.,](?:[^\d]|$))", currency_replacement), func(r"(^|[^\p{L}\d])([$€£¥₽₴₸₹₩₪₺₼₾₿¢₱₫₦₮])[ \t\u{A0}\u{202F}]?(\d+(?:[ \u{A0}\u{202F}]\d{3})*(?:[.,]\d+)?)(?:[ \t\u{A0}]+(тыс\.|млн\b|млрд\b|трлн\b))?($|[^\d.,]|[.,](?:[^\d]|$))", currency_replacement)],
+        },
+        Rule {
+            id: "nbsp_short_words", group: G_NBSP, title: "Привязка однобуквенных предлогов и союзов к словам и числам: в, к, с, у, и, а, во, со…",
+            class: Space, presets: FROM_SPACES,
+            // The real one-letter words «а, в, и, к, о, с, у, я» and the vowel-extended prepositions «во», «со», «ко»,
+            // «об», «обо», as whole words in any case, followed by spaces. Particles «б», «ж» are not here: they
+            // attach to the previous word (see `nbsp_particles`).
+            kind: Kind::Replace,
+            steps: vec![tpl(r"(?i)\b(а|в|и|к|о|с|у|я|во|со|ко|об|обо)[ \t]+", "${1}\u{A0}")],
+        },
+        Rule {
+            id: "nbsp_prepositions", group: G_NBSP, title: "Привязка предлогов к словам и числам: на, до, за, по, от, из, но…",
+            class: Space, presets: FROM_SPACES,
+            kind: Kind::Replace,
+            steps: vec![
+                // A short preposition or conjunction as a whole word in any case, then spaces. The alternatives are
+                // tried in order, so «из» failing on «из-за» (a hyphen, not a space) falls through to «из-за».
+                tpl(r"(?i)\b(от|до|по|за|на|из|изо|под|над|при|про|без|для|но|да|из-за|из-под)[ \t]+", "${1}\u{A0}"),
+                // «то» only in fixed phrases: «то есть», «то ли», «то и дело» — not in «испытал то самое чувство».
+                // It must follow a space or an opening bracket/quote, never a hyphen («кто-то есть»).
+                tpl(r#"(^|[\s(«„"])((?i:то))[ \t]+((?i:есть|ли|и)\b)"#, "${1}${2}\u{A0}${3}"),
+                // «то» after a comma opens the main clause: «Если он придёт, то мы уйдём».
+                tpl(r"(,[ \t]+)((?i:то))[ \t]+", "${1}${2}\u{A0}"),
+            ],
+        },
+        Rule {
+            id: "nbsp_function_words", group: G_NBSP, title: "Многобуквенные служебные части речи: через, между, около, или, что…; он, она, мы",
+            class: Space, presets: FROM_PROOF,
+            // (^|[^\p{L}\-\u{2011}\u{E006}])   the start of the word: not after a letter or a hyphen («кое-что сделал»);
+            // (вне|…|они)                      the longer prepositions, the conjunctions «или», «как», «что», the
+            //                                  particles «ну», «уж», «нет», and the personal pronouns (the list of the
+            //                                  Python typographer, without «там» and «ещё», which are adverbs);
+            // [ \t]+                           the spaces after it, which become one no-break space.
+            // The guard character is consumed, so in «что он сказал» the first pass ties «что» and leaves «он»
+            // without its guard; the second, identical step ties it.
+            kind: Kind::Replace,
+            steps: vec![tpl(r"(?i)(^|[^\p{L}\-\u{2011}\u{E006}])(вне|ото|подо|пред|предо|безо|меж|между|перед|передо|около|через|сквозь|близ|вместо|кроме|ради|среди|чрез|по-над|по-за|или|как|что|ну|уж|нет|ты|вы|мы|он|она|оно|они)[ \t]+", "${1}${2}\u{A0}"), tpl(r"(?i)(^|[^\p{L}\-\u{2011}\u{E006}])(вне|ото|подо|пред|предо|безо|меж|между|перед|передо|около|через|сквозь|близ|вместо|кроме|ради|среди|чрез|по-над|по-за|или|как|что|ну|уж|нет|ты|вы|мы|он|она|оно|они)[ \t]+", "${1}${2}\u{A0}")],
+        },
+        Rule {
+            id: "nbsp_ne_ni", group: G_NBSP, title: "Привязать «не», «ни» к следующему слову", class: Space,
+            presets: FROM_SPACES,
+            kind: Kind::Replace,
+            steps: vec![tpl(r"(?i)\b(не|ни)[ \t]+", "${1}\u{A0}")],
+        },
+        Rule {
+            id: "nbsp_particles", group: G_NBSP, title: "Привязать «бы», «ли», «же» к предыдущему слову",
+            class: Space, presets: FROM_SPACES,
+            // A letter or digit, spaces, the particle as a whole word: the particle is attached to the word before
+            // it. A hyphenated particle («он-то») has no space and is not matched.
+            kind: Kind::Replace,
+            steps: vec![tpl(r"([\p{L}\d])[ \t]+((?i:бы|б|ли|ль|же|ж))\b", "${1}\u{A0}${2}")],
+        },
+        Rule {
+            id: "nbsp_dash", group: G_NBSP, title: "Неразрывный пробел перед тире", class: Space, presets: FROM_SPACES,
+            kind: Kind::Replace,
+            steps: vec![
+                // A non-space, ordinary spaces, an em dash: the space before the dash becomes non-breaking.
+                tpl(r"(\S)[ \t]+—", "${1}\u{A0}—"),
+                // A dialogue dash at the start of a line is tied to the first word of the reply.
+                tpl(r"(?m)^—[ \t]+", "—\u{A0}"),
+            ],
+        },
+        Rule {
+            id: "nbsp_initials", group: G_NBSP, title: "Инициалы: «А.\u{202F}С.\u{202F}Пушкин», «Пушкин\u{A0}А.\u{202F}С.»",
+            class: Space, presets: FROM_SPACES,
+            kind: Kind::Replace,
+            steps: vec![
+                // «А. С. Пушкин»: two narrow no-break spaces. `[ \t]*` also accepts «А.С.Пушкин» without spaces.
+                tpl(r"\b([А-ЯЁ]\.)[ \t]*([А-ЯЁ]\.)[ \t]*([А-ЯЁ][а-яё]+)", "${1}\u{202F}${2}\u{202F}${3}"),
+                // «Пушкин А. С.»: a no-break space after the surname, a narrow one between the initials.
+                tpl(r"([А-ЯЁ][а-яё]+)[ \t]+([А-ЯЁ]\.)[ \t]*([А-ЯЁ]\.)", "${1}\u{A0}${2}\u{202F}${3}"),
+                // «А. Пушкин»: a narrow no-break space.
+                tpl(r"\b([А-ЯЁ]\.)[ \t]*([А-ЯЁ][а-яё]+)", "${1}\u{202F}${2}"),
+                // «Пушкин А.»: a no-break space.
+                tpl(r"([А-ЯЁ][а-яё]+)[ \t]+([А-ЯЁ]\.)", "${1}\u{A0}${2}"),
+            ],
+        },
+        Rule {
+            id: "thousands_separator", group: G_NBSP, title: "Разряды: «5 100 рублей», «1 000 000» → узкий неразрывный пробел",
+            class: Space, presets: FROM_SPACES,
+            // (^|[^\d\p{L}.,+\-])       a guard: not a part of a longer number, a word, a phone, or a negative number;
+            // (\d{1,3})                 the leading group of one to three digits;
+            // ((?:[ \t\u{A0}\u{2009}\u{202F}]\d{3})+)   one or more groups of exactly three digits after a space;
+            // ($|[^\d \t\u{A0}\u{2009}\u{202F}\-]|[ \t\u{A0}\u{2009}\u{202F}](?:[^\d]|$))   after the last group: the
+            //                           end, a character that is no digit, space, or hyphen, or a space followed by
+            //                           no digit. So «495 123 45 67» (a phone) and «5 100-метровых» are left alone.
+            // The spaces between the groups become narrow no-break spaces; see `spaced_numbers` for the doubtful rest.
+            kind: Kind::Replace,
+            steps: vec![func(
+                r"(^|[^\d\p{L}.,+\-])(\d{1,3})((?:[ \t\u{A0}\u{2009}\u{202F}]\d{3})+)($|[^\d \t\u{A0}\u{2009}\u{202F}\-]|[ \t\u{A0}\u{2009}\u{202F}](?:[^\d]|$))",
+                thousands_replacement,
+            )],
+        },
+        Rule {
+            id: "nbsp_units", group: G_NBSP, title: "Физические величины: «5\u{A0}кг», «220\u{A0}В», «3\u{A0}см»",
+            class: Space, presets: FROM_SPACES,
+            // A digit, spaces, then a unit as a whole word: an optional SI prefix (мк, к, М, Г, Т, д, с, м, н)
+            // followed by a base unit, or one of a few standalone units (мин, сек, ч, КБ). The alternatives are
+            // tried in order and the closing `\b` makes the engine back off until a whole word matches, so «мм»,
+            // «мкм», «кВт», and «ГБ» all decompose correctly. Only existing spaces are replaced: inserting a space
+            // into «10Б» would spoil a school class name.
+            kind: Kind::Replace,
+            steps: vec![
+                // «5 кв. м», «10 куб. см»: the number, the abbreviation, and the unit are tied together.
+                tpl(r"(\d)[ \t\u{A0}]*((?i:кв|куб))\.[ \t]*(мм|см|дм|км|м)\b", "${1}\u{A0}${2}.\u{A0}${3}"),
+                // «кв. м» without a number.
+                tpl(r"\b((?i:кв|куб))\.[ \t]*(мм|см|дм|км|м)\b", "${1}.\u{A0}${2}"),
+                tpl(
+                    r"(\d)[ \t]+((?:мк|к|М|Г|Т|д|с|м|н)?(?:моль|атм|бит|пикс|dpi|Па|Дж|Гц|Кл|Вт|Зв|Ом|га|лм|лк|кд|пт|м|т|ц|с|г|л|Ф|А|В|Н|Б)|мин|сек|ч|КБ)\b",
+                    "${1}\u{A0}${2}",
+                ),
+            ],
+        },
+        Rule {
+            id: "nbsp_number_words", group: G_NBSP, title: "Числа со словами: «5\u{A0}раз», «3\u{A0}млн», «10\u{A0}руб.»",
+            class: Space, presets: FROM_SPACES,
+            // A digit, optional spaces, and a word beginning with «раз», «млн», «млрд», «тыс», «коп», «руб», «шт».
+            // No closing `\b` on purpose: «5 рублей», «2 тысячи», «3 раза» are tied as well.
+            kind: Kind::Replace,
+            steps: vec![tpl(r"(\d)[ \t]*((?i:раз|млн|млрд|тыс|коп|руб|шт))", "${1}\u{A0}${2}")],
+        },
+        Rule {
+            id: "nbsp_currency", group: G_NBSP, title: "Знак валюты привязан к числу: «300\u{A0}$», «5\u{A0}€»", class: Space,
+            presets: FROM_SPACES,
+            // A digit, optional spaces, a currency sign: one no-break space between them.
+            kind: Kind::Replace,
+            steps: vec![tpl(r"(\d)[ \t]*([$€£¥₽₴₸₹₩₪₺₼₾₿¢₱₫₦₮])", "${1}\u{A0}${2}")],
+        },
+        Rule {
+            id: "ruble_sign", group: G_PROOF, title: "«5 руб.» → «5\u{A0}₽» (в выводе LaTeX — с подтверждением)",
+            class: Other, presets: NO_PRESET,
+            // A number and «руб.», after `nbsp_number_words` has tied them, so that only «руб.» and «₽» differ.
+            // Optional and off in every preset. With LaTeX output each place is only offered
+            // (see `AMBIGUOUS_IN_LATEX`), because «₽» needs a font or package that has it.
+            kind: Kind::Replace,
+            steps: vec![tpl(r"(\d)[ \t\u{A0}]*руб\.", "${1}\u{A0}₽")],
+        },
+        // ── 4. Non-breaking spaces (after all punctuation is in place) ───────────────────────────────────────────
+        Rule {
+            id: "nbsp_dates", group: G_NBSP, title: "Даты: «1999\u{A0}года», «1990–1999\u{A0}гг.», «XIX\u{A0}в.»",
+            class: Space, presets: FROM_SPACES,
+            kind: Kind::Replace,
+            steps: vec![
+                // A digit and «год» in any form: «года», «году», «годом», «годах» (longer endings tried first).
+                tpl(r"(\d)[ \t]*((?i:год(?:ами|ах|ам|ов|ом|а|у|е|ы)?)\b)", "${1}\u{A0}${2}"),
+                // A digit and «г.» or «гг.».
+                tpl(r"(\d)[ \t]*((?i:гг?)\.)", "${1}\u{A0}${2}"),
+                // A Roman numeral's last letter and «в.» or «вв.».
+                tpl(r"([XIV])[ \t]*(вв?\.)", "${1}\u{A0}${2}"),
+            ],
+        },
+        Rule {
+            id: "nbsp_abbreviations", group: G_NBSP, title: "Сокращения: «т.\u{202F}е.», «до\u{A0}н.\u{202F}э.», «с.\u{202F}г.»",
+            class: Space, presets: FROM_SPACES,
+            kind: Kind::Replace,
+            steps: vec![
+                // «т. е.», «т. д.», «т. п.», «т. к.», «т. н.», «т. ч.» — joined by a narrow no-break space.
+                tpl(r"\b([тТ])\.[ \t]*([едпкнч])\.", "${1}.\u{202F}${2}."),
+                // «г.», «гг.», «в.», «вв.» directly before «н. э.», with or without spaces: «100 г.н.э.» → «100 г. н. э.».
+                tpl(r"\b((?i:гг?|вв?))\.[ \t]*((?i:н))\.[ \t]*((?i:э))\.", "${1}.\u{A0}${2}.\u{202F}${3}."),
+                // «н. э.» after a word or number: a no-break space before it, a narrow one inside.
+                tpl(r"([\p{L}\d])[ \t]+((?i:н))\.[ \t]*((?i:э))\.", "${1}\u{A0}${2}.\u{202F}${3}."),
+                // «н. э.» anywhere else (for instance, at the start of a line).
+                tpl(r"\b((?i:н))\.[ \t]*((?i:э))\.", "${1}.\u{202F}${2}."),
+                // «с. г.» (сего года); lower case only, since «С. Г.» are more likely initials.
+                tpl(r"\b(с)\.[ \t]*(г)\.", "${1}.\u{202F}${2}."),
+            ],
+        },
+        Rule {
+            id: "nbsp_addresses", group: G_NBSP, title: "Адреса: «ул.\u{A0}Ленина», «д.\u{A0}5», «корп.\u{A0}2», «оф.\u{A0}3»",
+            class: Space, presets: FROM_SPACES,
+            kind: Kind::Replace,
+            steps: vec![
+                // «ул.» is tied to whatever follows it on the line.
+                // The abbreviations are case-insensitive through `(?i:…)` («Ул. Ленина» at the start of a sentence),
+                // while the following character keeps its exact class.
+                tpl(r"\b((?i:ул))\.[ \t]*([^\s.,;:!?)\]»])", "${1}.\u{A0}${2}"),
+                // House, building, flat, office followed by a number (or a LaTeX command such as `\ref`).
+                tpl(r"\b((?i:д|корп|кор|стр|кв|оф))\.[ \t]*([0-9\\])", "${1}.\u{A0}${2}"),
+                // Other address words followed by a capitalised name or a number: «г. Москва», «пер. Тихий».
+                tpl(r"\b((?i:пер|пр|просп|пл|наб|бул|ш|г|пос|дер))\.[ \t]*([А-ЯЁ\d])", "${1}.\u{A0}${2}"),
+            ],
+        },
+        Rule {
+            id: "nbsp_references", group: G_NBSP, title: "Ссылки: «см.\u{A0}выше», «рис.\u{A0}3», «с.\u{A0}15», «№\u{202F}3», «#\u{202F}3»",
+            class: Space, presets: FROM_SPACES,
+            kind: Kind::Replace,
+            steps: vec![
+                // References followed by a number or a LaTeX command: «рис. 3», «с. 15», «табл. \ref{t1}».
+                tpl(r"\b((?i:п|пп|табл|рис|илл|стр|с|гл|ст|ч|кн|вып))\.[ \t]*([0-9\\])", "${1}.\u{A0}${2}"),
+                // «глава», «том», «часть», «раздел» in any case form followed by an Arabic or Roman number: «главе 3»,
+                // «в томе II». Longer endings come first in each alternation, and the closing `\b` keeps «главами»
+                // from being read as «глава» + «ми».
+                tpl(
+                    r"\b((?i:глав(?:ами|ах|ам|ой|ою|а|ы|е|у)?|том(?:ами|ах|ам|ом|ов|а|е|у|ы)?|част(?:ями|ях|ям|ью|ей|и|ь)|раздел(?:ами|ах|ам|ом|ов|а|е|у|ы)?))[ \t]+(\d|[IVXLC]+\b)",
+                    "${1}\u{A0}${2}",
+                ),
+                // «см.» is tied to whatever follows: «см. выше», «См. рис. 3».
+                // Punctuation right after it («См.: выше») takes no space.
+                tpl(r"\b((?i:см))\.[ \t]*([^\s.,;:!?)\]»])", "${1}.\u{A0}${2}"),
+                // The numero and section signs are tied to the number after them by a narrow no-break space.
+                tpl(r"([№§])[ \t\u{A0}]*(\d)", "${1}\u{202F}${2}"),
+                // So is a hash meaning a number, after a space, a bracket, or a quote (not «C#5», not a heading).
+                tpl(r"([ \t\u{A0}(«„])#[ \t\u{A0}]*(\d)", "${1}#\u{202F}${2}"),
+                // «тел.» is tied to the number after it, which may begin with «+» or a bracket: «тел. +7 495…».
+                tpl(r"\b((?i:тел))\.[ \t]*([+(\d])", "${1}.\u{A0}${2}"),
+                // «тов.» is tied to the surname or initial after it: «тов. Иванов».
+                tpl(r"\b((?i:тов))\.[ \t]*([А-ЯЁ])", "${1}.\u{A0}${2}"),
+            ],
+        },
+        // ── 5. Strict proofreading: ambiguous places, offered to the user as choices ─────────────────────────────────
+        Rule {
+            id: "merge_mixed_spaces", group: G_SPACES, title: "Несколько пробелов разного вида подряд → один",
+            class: Punct, presets: FROM_PUNCT,
+            // Two or more spaces of which at least one is no-break (U+00A0), narrow no-break (U+202F), or thin
+            // (U+2009): «слово\u{A0} слово», «~ » in LaTeX. Two alternatives, because a regex cannot both demand
+            // a special space and a length of two: ordinary spaces first and then a special one, or a special one
+            // and then anything. The strongest space stays (see `strongest_space`). Runs after every rule that places
+            // no-break spaces, so that their combinations with the spaces of the source are caught as well.
+            kind: Kind::Replace,
+            steps: vec![func(
+                r"[ \t]+[\u{A0}\u{202F}\u{2009}][ \t\u{A0}\u{202F}\u{2009}]*|[\u{A0}\u{202F}\u{2009}][ \t\u{A0}\u{202F}\u{2009}]+",
+                strongest_space,
+            )],
+        },
+        Rule {
+            id: "ellipsis_suspicious", group: G_STRICT_AMB, title: "Две точки «..» или «.?» — многоточие?", class: Punct,
+            presets: STRICT_ONLY,
+            kind: Kind::Ambiguous,
+            steps: vec![
+                // Exactly two dots after anything but «?», «!», a dot, or a space: an ellipsis with a dot missing, or a
+                // full stop typed twice. `(?m)` lets `$` match at a line end.
+                tpl(r"(?m)([^.?!\s])\.\.([^.?!]|$)", "${1}…${2}"),
+                // A full stop right before «?» or «!»: «Что.?» is most likely «Что?..», but «и т. д.?» is correct.
+                tpl(r"(\p{L})\.([?!])", "${1}${2}.."),
+            ],
+        },
+        Rule {
+            id: "mark_after_quote", group: G_STRICT_AMB, title: "«?» или «!» после кавычки — внести внутрь?", class: Punct,
+            presets: STRICT_ONLY,
+            // «Ты читал «Войну и мир»?» is right as it is, «он крикнул «Стой»!» probably not: the user decides.
+            kind: Kind::Ambiguous,
+            steps: vec![tpl(r"»([?!]+)", "${1}»")],
+        },
+        Rule {
+            id: "sentence_in_brackets", group: G_STRICT_AMB, title: "Предложение в скобках: «(Так надо).» → «(Так надо.)»?",
+            class: Punct, presets: STRICT_ONLY,
+            // The end of a sentence, spaces, an opening bracket, a capital, text without brackets that does not end in
+            // a sentence mark, the closing bracket, and a full stop after it: a whole sentence in brackets keeps its
+            // full stop inside.
+            kind: Kind::Ambiguous,
+            steps: vec![tpl(r"([.!?…][ \t\u{A0}]+)\(([А-ЯЁ][^()\n]*[^.!?…()\n])\)\.", "${1}(${2}.)")],
+        },
+        Rule {
+            id: "vy_capital", group: G_STRICT_AMB, title: "«Вы», «Ваш» с прописной в середине предложения → строчная?",
+            class: Other, presets: STRICT_ONLY,
+            // A letter, digit, or «,;:)»» and spaces (that is, not a sentence start), then a form of «Вы» or «Ваш».
+            // The capital is right only in a personal address to one person, so every place is offered.
+            kind: Kind::Ambiguous,
+            steps: vec![tpl(
+                r"([\p{L}\d,;:)»][ \t\u{A0}]+)В(ы|ас|ам|ами|аш|аша|аше|ашего|ашей|ашему|ашем|аши|аших|ашим|ашими|ашу|ашею)\b",
+                "${1}в${2}",
+            )],
+        },
+        Rule {
+            id: "year_abbreviation", group: G_STRICT_AMB, title: "«1990 году» → «1990\u{A0}г.»?", class: Other,
+            presets: STRICT_ONLY,
+            // A four-digit number (most likely a year) and a singular form of «год». Not certain: «2000 год» may be a
+            // count of years in some texts, and the full word may be wanted for style.
+            kind: Kind::Ambiguous,
+            steps: vec![tpl(r"(\d{4})[ \t\u{A0}]+((?i:год(?:а|у|ом|е)?))\b", "${1}\u{A0}г.")],
+        },
+        Rule {
+            id: "bind_numbers", group: G_STRICT_AMB, title: "Непривязанное число: привязать к следующему слову?",
+            class: Space, presets: STRICT_ONLY,
+            // A number standing after a space, a bracket, or an opening quote, with an ordinary space before the next
+            // word. Numbers already tied by the rules above have a no-break space and are not matched.
+            kind: Kind::Ambiguous,
+            steps: vec![tpl(r"(^|[\s(«„])(\d+)[ \t]+(\p{L})", "${1}${2}\u{A0}${3}")],
+        },
+        Rule {
+            id: "letters_for_digits", group: G_STRICT_AMB, title: "Буквы О, O, З вместо цифр 0 и 3?", class: Other,
+            presets: STRICT_ONLY,
+            kind: Kind::Ambiguous,
+            steps: vec![
+                // A whole token of digits and look-alike letters with at least one letter next to a digit: «2О24»,
+                // «З0». `\b` on both sides keeps «СО2» (a letter before «О») out.
+                func(r"\b[\dОOЗ]*(?:\d[ОOЗ]|[ОOЗ]\d)[\dОOЗ]*\b", letters_to_digits),
+                // A Latin «O» or a Cyrillic «З» standing alone between spaces, ties, or hyphens.
+                func(r"([ \t\u{A0}~-])([OЗ])([ \t\u{A0}~-])", letters_to_digits),
+            ],
+        },
+        Rule {
+            id: "nbsp_space_combo", group: G_STRICT_AMB, title: "Неразрывный пробел перед «»», «“» или «)»?",
+            class: Space, presets: STRICT_ONLY,
+            // Mixed runs of spaces are merged without asking by `merge_mixed_spaces`; here only the remaining doubt:
+            // a no-break space before a closing quote or bracket ties nothing.
+            kind: Kind::Ambiguous,
+            steps: vec![tpl(r"\u{A0}([»“)])", "${1}")],
+        },
+        Rule {
+            id: "minus_sign", group: G_STRICT_AMB, title: "Дефис перед числом → минус «−»: «-5 °C» → «−5 °C»?", class: Other,
+            presets: FROM_PROOF,
+            // (^|[ \t\u{A0}(«„"])   the start of a line, a space, a bracket, or an opening quote before it (so «A-5» and
+            //                       «5-3» are no negative numbers);
+            // [-–‒](\d)             a hyphen, en dash, or figure dash glued to a digit.
+            kind: Kind::Ambiguous,
+            steps: vec![tpl(r#"(?m)(^|[ \t\u{A0}(«„"])[-–‒](\d)"#, "${1}−${2}")],
+        },
+        Rule {
+            id: "long_numbers", group: G_STRICT_AMB, title: "Длинное число без разрядов: «1234567» → «1\u{202F}234\u{202F}567»?",
+            class: Space, presets: FROM_PROOF,
+            // \d+(?:[.,]\d+)?   a number with an optional fraction; `long_number_replacer` groups an integer part of
+            // five digits or more from the right and a fraction of five digits or more from the left, unless the number
+            // is a part of something else: «+7…», «№ 12345», «ГОСТ 12345-78», «12:30», «1.2.3». Postcodes and phones
+            // look alike, so every place is only offered.
+            kind: Kind::Ambiguous,
+            steps: vec![contextual(r"\d+(?:[.,]\d+)?", long_number_replacer)],
+        },
+        Rule {
+            id: "homographs", group: G_STRICT_AMB, title: "Омограф: поставить ударение? («за́мок» или «замо́к»)",
+            class: Other, presets: FROM_PROOF,
+            // [\p{L}\p{M}]+(?:-[\p{L}\p{M}]+)*   every word, hyphenated parts and stress marks included; the words found
+            // in `data/homographs-ru.txt` (Wiktionary, stihi.ru, accentonline.ru) become choices with one variant per
+            // stress. The stress is the combining acute U+0301 in plain text, `&#x301;` in HTML, `\'{о}` in LaTeX.
+            // A word that already has a stress mark or «ё» is settled and left alone.
+            kind: Kind::Ambiguous,
+            steps: vec![func(r"[\p{L}\p{M}]+(?:-[\p{L}\p{M}]+)*", homograph_stresses)],
+        },
+        Rule {
+            id: "exclamation_question", group: G_STRICT_AMB, title: "«!?» → «?!» (вопрос прежде восклицания)?",
+            class: Punct, presets: STRICT_ONLY,
+            // «!?» with no further «!» or «?» on either side (so that «!!?» and «?!» are left alone). The usual order is
+            // «?!», but an author who stresses the exclamation may write «!?» on purpose: hence only a proposal.
+            kind: Kind::Ambiguous,
+            steps: vec![tpl(r"(?m)(^|[^!?])!\?($|[^!?])", "${1}?!${2}")],
+        },
+        Rule {
+            id: "double_numero", group: G_STRICT_AMB, title: "«№№ 5, 6», «§§ 3–4» → «№ 5, 6», «§ 3–4»?", class: Other,
+            presets: STRICT_ONLY,
+            // The doubled sign for the plural is old-fashioned; modern handbooks write a single sign before a list.
+            kind: Kind::Ambiguous,
+            steps: vec![tpl(r"№№", "№"), tpl(r"§§", "§")],
+        },
+        Rule {
+            id: "latex_skipped", group: G_STRICT_AMB, title: "Пропуск в цитате «<…>» → \\skipped{} (для LaTeX)?",
+            class: Punct, presets: STRICT_ONLY,
+            // Angle brackets around three dots or an ellipsis. Offered, not applied: the user decides whether the
+            // omission becomes the custom macro `\skipped{}` (in plain text and HTML it still reads «<…>»).
+            kind: Kind::Ambiguous,
+            steps: vec![tpl(r"<(?:\.\.\.|…)>", "\u{E007}")],
+        },
+        // ── 6. LaTeX-specific distinctions, stored as semantic markers (see `formats::semantic`) ──────────────────
+        // In plain text and HTML these markers export to the very characters that were there before, so the rules
+        // are useful only with LaTeX output; no preset includes them.
+        Rule {
+            id: "dash_dialogue", group: G_LATEX, title: "Диалоговое тире в начале строки → \"--*", class: Punct,
+            presets: NO_PRESET,
+            // A line start, optional spaces, a dash, and at least one space (ordinary or no-break).
+            kind: Kind::Replace,
+            steps: vec![tpl(r"(?m)^[ \t]*—[ \t\u{A0}]+", "\u{E001}")],
+        },
+        Rule {
+            id: "dash_russian", group: G_LATEX, title: "Тире между словами → \"---", class: Punct, presets: NO_PRESET,
+            // A non-space, any spaces (ordinary or no-break), a dash, and spaces after it. The dash already carries
+            // its no-break space before it in LaTeX, so no stray `~` is left in front of `"---`.
+            kind: Kind::Replace,
+            steps: vec![tpl(r"(\S)[ \t\u{A0}]*—[ \t]+", "${1}\u{E000}")],
+        },
+        Rule {
+            id: "dash_joint", group: G_LATEX, title: "Тире в совместных названиях «Бойля—Мариотта» → \"--~",
+            class: Punct, presets: NO_PRESET,
+            // A lower-case letter, a dash without spaces, a capital letter.
+            kind: Kind::Replace,
+            steps: vec![tpl(r"([а-яё])—([А-ЯЁ])", "${1}\u{E002}${2}")],
+        },
+        Rule {
+            id: "ellipsis_macros", group: G_LATEX, title: "Многоточия «...», «?..», «!..» → \\ldotst, \\ldotsq, \\ldotse",
+            class: Punct, presets: NO_PRESET,
+            kind: Kind::Replace,
+            steps: vec![
+                // Spaces before the sign are dropped; the macros need definitions in the preamble.
+                tpl(r"[ \t]*\?\.\.", "\u{E004}"),
+                tpl(r"[ \t]*!\.\.", "\u{E005}"),
+                tpl(r"[ \t]*\.\.\.", "\u{E003}"),
+            ],
+        },
+        Rule {
+            id: "ellipsis_unicode_macro", group: G_LATEX, title: "Юникодное многоточие «…» → \\ldotst{}", class: Punct,
+            presets: NO_PRESET,
+            kind: Kind::Replace,
+            steps: vec![tpl(r"[ \t]*…", "\u{E003}")],
+        },
+        Rule {
+            id: "latex_hyphens", group: G_LATEX, title: "Дефис в составных словах → \"= (перенос частей слова)",
+            class: Punct, presets: NO_PRESET,
+            // Two Cyrillic words joined by a hyphen or any dash-like sign (a dash before a capital was taken by
+            // `dash_joint` already); `latex_hyphen_replacement` decides. The step runs twice because the right word
+            // is consumed: «северо-западно-восточный» needs a second pass for its second hyphen.
+            kind: Kind::Replace,
+            steps: vec![
+                func(r"([а-яА-ЯёЁ]+)[-–‒−—]([а-яА-ЯёЁ]+)", latex_hyphen_replacement),
+                func(r"([а-яА-ЯёЁ]+)[-–‒−—]([а-яА-ЯёЁ]+)", latex_hyphen_replacement),
+            ],
+        },
+        // ── 7. Strict proofreading: places to check, flagged last so that they block no replacement ─────────────
+        Rule {
+            id: "obscenities", group: G_STRICT_FLAG, title: "Обсценная лексика", class: Other, presets: STRICT_ONLY,
+            // A whole word containing one of the roots. `\b` before «ебан»/«ебат» and around «ёб» keeps «хлеб», «небо»,
+            // and «себя» out; the function drops «страхую», «застрахуй» and the like.
+            kind: Kind::Flag,
+            steps: vec![func(r"(?i)\b\p{L}*(?:ху[йяюеё]|гов[её]?н|пизд|\b[её]ба[нт]|\b[её]б\b)\p{L}*", obscenity_filter)],
+        },
+        Rule {
+            id: "religious_words", group: G_STRICT_FLAG, title: "«Бог», «Господь»: прописная или строчная?", class: Other,
+            presets: STRICT_ONLY,
+            // Forms of «бог»/«богиня» and «Господь» (but «господа» may mean «gentlemen»), as whole words.
+            kind: Kind::Flag,
+            steps: vec![flag(
+                r"\b(?:[бБ]ог(?:а|у|ом|е|и|ов|ам|ами|ах|иня|ини|иню|иней)?|[Гг]оспод(?:[ьиау]|[ое]м|еви))\b",
+            )],
+        },
+        Rule {
+            id: "brand_names", group: G_STRICT_FLAG, title: "Названия соцсетей: «Инстаграм», «Фейсбук»", class: Other,
+            presets: STRICT_ONLY,
+            kind: Kind::Flag,
+            steps: vec![flag(r"(?i)\b(?:инстагр|ф[эе]йсб)\p{L}*")],
+        },
+        Rule {
+            id: "roman_numerals", group: G_STRICT_FLAG, title: "Римские цифры (не кириллица ли вместо латиницы?)",
+            class: Other, presets: STRICT_ONLY,
+            kind: Kind::Flag,
+            steps: vec![flag(r"\b[IVXLCDM]+\b")],
+        },
+        Rule {
+            id: "abbreviations_flag", group: G_STRICT_FLAG, title: "Аббревиатуры: «СССР», «ГОСТа»", class: Other,
+            presets: STRICT_ONLY,
+            // Two or more Cyrillic capitals, possibly with a lower-case ending.
+            kind: Kind::Flag,
+            steps: vec![flag(r"\b[А-ЯЁ]{2,}[а-яё]*\b")],
+        },
+        Rule {
+            id: "capital_mid_sentence", group: G_STRICT_FLAG,
+            title: "Проверить все заглавные буквы в середине предложений (их может быть очень много!)", class: Other,
+            presets: NO_PRESET,
+            // A character that does not end a sentence (not «.?!…:*», a space, or a dialogue dash), spaces, and a
+            // capitalised word (group 1, the flagged part). This includes the odd «, Слово».
+            kind: Kind::Flag,
+            steps: vec![flag(r"[^.?!…:*\s\u{E001}][ \t\u{A0}\u{202F}]+([А-ЯЁA-Z]\p{L}*)")],
+        },
+        Rule {
+            id: "triple_letters", group: G_STRICT_FLAG, title: "Три одинаковые буквы подряд", class: Other,
+            presets: STRICT_ONLY,
+            // The `regex` crate has no back-references, so «(.)\1\1» is spelt out for every Cyrillic letter.
+            kind: Kind::Flag,
+            steps: vec![flag(&triple_letters_pattern())],
+        },
+        Rule {
+            id: "repeated_marks", group: G_STRICT_FLAG, title: "Повторные «??», «!!» (кроме «?!» и «!!!»)", class: Punct,
+            presets: STRICT_ONLY,
+            kind: Kind::Flag,
+            steps: vec![func(r"[?!]{2,}", repeated_marks_filter)],
+        },
+        Rule {
+            id: "missing_space_flag", group: G_STRICT_FLAG, title: "Нет пробела после «,;:!?» перед латиницей", class: Space,
+            presets: STRICT_ONLY,
+            // Cyrillic cases are fixed by `space_after_punct`; Latin ones may be URLs, so they are only shown.
+            kind: Kind::Flag,
+            steps: vec![flag(r"[,;:!?]\p{L}")],
+        },
+        Rule {
+            id: "quote_nesting", group: G_STRICT_FLAG, title: "Кавычки не того уровня или без пары: „такое «чудачество»“",
+            class: Punct, presets: STRICT_ONLY,
+            // Every quotation mark, plus blank lines, at which the nesting is reset; see `quote_nesting_checker`.
+            kind: Kind::Flag,
+            steps: vec![stateful(r"\n[ \t]*\n|[«»„“”]", quote_nesting_checker)],
+        },
+        Rule {
+            id: "unpaired_brackets", group: G_STRICT_FLAG, title: "Непарные скобки", class: Punct, presets: STRICT_ONLY,
+            kind: Kind::Flag,
+            steps: vec![
+                // An opening bracket with no bracket after it up to the end of the line.
+                flag(r"(?m)(\()[^()\n]*$"),
+                // A closing bracket with no bracket before it from the start of the line, except list markers «1)», «а)».
+                func(r"(?m)^[^()\n]*(\))", unopened_bracket_filter),
+            ],
+        },
+        Rule {
+            id: "odd_dashes", group: G_STRICT_FLAG, title: "Короткое тире вне диапазонов, минус не перед числом, «‒»",
+            class: Punct, presets: STRICT_ONLY,
+            // The leading alternatives match the correct uses without group 1, so only the remaining signs are flagged.
+            kind: Kind::Flag,
+            steps: vec![
+                flag(r"\d[ \t\u{A0}]*–[ \t\u{A0}]*\d|[IVXLCDM]–[IVXLCDM]|(–)"),
+                flag(r"−[ \t\u{A0}]*\d|(−)"),
+                flag(r"(‒)"),
+            ],
+        },
+        Rule {
+            id: "hanging_at_line_end", group: G_STRICT_FLAG, title: "Висящие в конце строки «-», «–», «(», «« »",
+            class: Punct, presets: STRICT_ONLY,
+            // A hyphen-like sign, an opening bracket, or an opening quote at the end of a line: a broken line?
+            kind: Kind::Flag,
+            steps: vec![flag(r"(?m)([«„(]|[-−–‒])[ \t]*$")],
+        },
+        Rule {
+            id: "lone_numbering", group: G_STRICT_FLAG, title: "Нумерация «1)» посреди строки", class: Other,
+            presets: STRICT_ONLY,
+            kind: Kind::Flag,
+            steps: vec![flag(r"[ \t\u{A0}](\d{1,2}\))")],
+        },
+        Rule {
+            id: "line_start_lowercase", group: G_STRICT_FLAG, title: "Строчная буква или знак в начале строки", class: Other,
+            presets: STRICT_ONLY,
+            // Typical of a text broken into lines by hand.
+            kind: Kind::Flag,
+            steps: vec![flag(r"(?m)^([а-яё.,?!;:])")],
+        },
+        Rule {
+            id: "double_asterisk", group: G_STRICT_FLAG, title: "Две звёздочки подряд «**»", class: Other,
+            presets: STRICT_ONLY,
+            kind: Kind::Flag,
+            steps: vec![flag(r"\*[ \t]*\*")],
+        },
+        Rule {
+            id: "slash", group: G_STRICT_FLAG, title: "Косая черта: нужны ли пробелы вокруг «/»?", class: Punct,
+            presets: STRICT_ONLY,
+            kind: Kind::Flag,
+            steps: vec![flag(r"[\p{L}\d]*/[\p{L}\d]*")],
+        },
+        Rule {
+            id: "spaced_numbers", group: G_STRICT_FLAG, title: "Числа через пробел: «5 7-метровых шпал» — лучше словами",
+            class: Other, presets: FROM_PROOF,
+            // A number, ordinary spaces, and a second number that cannot be a group of thousands: one or two digits,
+            // three digits glued to a hyphenated word («5 100-метровых»), or four and more digits. Group 1 is flagged;
+            // the guard before it keeps out the tails of longer numbers. Numbers tied by `thousands_separator` or
+            // `phone_numbers` have no-break spaces and are not matched.
+            kind: Kind::Flag,
+            steps: vec![flag(r"(?:^|[^\d\p{L}.,+\-])(\d+[ \t]+(?:\d{1,2}\b|\d{3}-\p{L}+|\d{4,}))")],
+        },
+        Rule {
+            id: "double_hyphen", group: G_STRICT_FLAG, title: "«--» без пробелов: тире, дефис или рамка?", class: Punct,
+            presets: FROM_PROOF,
+            // Two or more hyphens that survived `hyphen_to_dash` (which handles them between spaces): «слово--слово»
+            // may be a dash or a typo, «-----» a frame. Only shown, never changed.
+            kind: Kind::Flag,
+            steps: vec![flag(r"-{2,}")],
+        },
+        Rule {
+            id: "comma_before_a_no", group: G_STRICT_FLAG, title: "Нет запятой перед «а», «но»?", class: Punct,
+            presets: STRICT_ONLY,
+            // [\p{L}»“)]           the end of the previous word, quotation, or bracket: not a comma, and not a digit,
+            //                      so that «5 А» (amperes) is spared;
+            // [ \t\u{A0}]+         the space between, ordinary or no-break (`nbsp_prepositions` may have tied «но»);
+            // (а|но)               the conjunction in lower case, flagged as group 1 (a capital «А» after a word is
+            //                      an abbreviation or a name);
+            // (?:[\s,.;:!?…]|$)    then a space or punctuation, so that «а-ля» is no conjunction.
+            // Only a highlight: «не только… но и» and the like may well need the comma, but the eye decides.
+            kind: Kind::Flag,
+            steps: vec![flag(r"(?m)[\p{L}»“)][ \t\u{A0}]+(а|но)(?:[\s,.;:!?…]|$)")],
+        },
+        Rule {
+            id: "nbsp_chains", group: G_STRICT_FLAG, title: "Цепочки из 4 и более слов через неразрывные пробелы",
+            class: Space, presets: STRICT_ONLY,
+            // [\p{L}\d.\-]+                 a word with its dots and hyphens («т.\u{202F}е.», «из-за»);
+            // (?:\u{A0}[\p{L}\d.\-]+){3,}   three or more times a no-break space and another word.
+            // Such a chain cannot be broken at the end of a line and may leave a gaping line in a narrow column.
+            kind: Kind::Flag,
+            steps: vec![flag(r"[\p{L}\d.\-]+(?:\u{A0}[\p{L}\d.\-]+){3,}")],
+        },
+        Rule {
+            id: "repeated_words", group: G_STRICT_FLAG, title: "Повторённое слово: «не не», «в в», «Он он»", class: Other,
+            presets: FROM_PROOF,
+            // [\p{L}\p{M}]+          a word, combining stress marks included («до́ма»);
+            // (?:-[\p{L}\p{M}]+)*     with its hyphenated parts, so that «кто-то» is one word and «что что-то» no
+            //                         repetition.
+            // The `regex` crate has no back-references (`\b(\w+)\s+\1\b`), so every word is matched and
+            // `repeated_word_checker` compares it with the previous one. Only flagged, never removed: «так так» or
+            // «тук тук» may be meant.
+            kind: Kind::Flag,
+            steps: vec![contextual(r"[\p{L}\p{M}]+(?:-[\p{L}\p{M}]+)*", repeated_word_checker)],
+        },
+        Rule {
+            id: "mixed_scripts", group: G_STRICT_FLAG, title: "Латинская буква среди кириллических: «киpиллица»",
+            class: Other, presets: FROM_PROOF,
+            // A whole word in which a Cyrillic letter touches a Latin one, in either order; `(?i)` covers capitals.
+            // A hyphen ends a word, so «PDF-файл» is not flagged.
+            kind: Kind::Flag,
+            steps: vec![flag(r"(?i)\p{L}*(?:[а-яё][a-z]|[a-z][а-яё])\p{L}*")],
+        },
+        Rule {
+            id: "ruble_sign_latex", group: G_LATEX, title: "Знак «₽» в выводе LaTeX: нужен шрифт или пакет", class: Other,
+            presets: NO_PRESET,
+            // Switched on automatically for LaTeX output: every «₽» already in the text is shown for checking.
+            kind: Kind::Flag,
+            steps: vec![flag(r"₽")],
+        },
+        Rule {
+            id: "unusual_chars", group: G_STRICT_FLAG, title: "Нестандартные символы (не кириллица, латиница, знаки)",
+            class: Other, presets: STRICT_ONLY,
+            // Everything outside the expected repertoire: Latin and Cyrillic letters (plus «à», «é»), digits, spaces,
+            // ASCII punctuation, the typographic signs this program produces, the soft hyphen, the no-break hyphen,
+            // and the Private Use Area of the semantic markers.
+            kind: Kind::Flag,
+            steps: vec![flag(
+                r#"[^A-Za-zàéÀÉА-ЯЁа-яё0-9\s!?.,:;()\[\]{}"'’\-/+=*&%$#@_<>|~^«»„“—–…№§©®™°±×−₽²³\u{AD}\u{2011}\u{E000}-\u{F8FF}]+"#,
+            )],
+        },
+    ]
+}
+
+/// The protection regex for LaTeX input. Only group 1 is protected; the leading alternative `\\%` matches an escaped
+/// percent sign first, so that it is neither taken for a comment nor protected (the percent rule still has to put a
+/// thin space before it). Inside group 1, in this order:
+///   `\$\$[\s\S]*?\$\$`              a display formula `$$…$$` (lazy, may span lines);
+///   `\\\[[\s\S]*?\\\]`, `\\\(…\\\)` display `\[…\]` and inline `\(…\)` formulae;
+///   `\\begin\{(?:ENVS)\*?\}[\s\S]*?\\end\{(?:ENVS)\*?\}`   mathematical and verbatim environments;
+///   `\\[$\\]`                       an escaped dollar or a line break `\\`, so that `\$` opens no formula;
+///   `\$[^$\n]+\$`                   an inline formula `$…$` within one line;
+///   `\\(?:KEYS)\*?(?:\[[^\]]*\])*\{[^}]*\}`   commands whose argument is a key or a path (`\cite{a-b}`);
+///   `\\[a-zA-Z@]+\*?`               any other command name (its text arguments are still typographed);
+///   `%[^\n]*`                       a comment up to the end of the line.
+fn protect_latex_pattern() -> String {
+    const KEYS: &str = "cite[a-zA-Z]*|nocite|ref|eqref|pageref|autoref|cref|Cref|label|url|href|includegraphics|input|include|usepackage|documentclass|bibliography|bibliographystyle|begin|end";
+    // \\%                 an escaped percent, outside group 1: left to `percent_thin_space`, and no comment;
+    // verbatim text       an environment such as `verbatim` with its content, or `\verb|…|` (`latex_verbatim_pattern`),
+    //                     listed before the commands, so that `\begin{verbatim}` is not taken for a mere `\begin{…}`;
+    // \\[$\\]             an escaped dollar or a line break `\\`;
+    // \\(?:KEYS)\*?(?:\[[^\]]*\])*\{[^}]*\}   a command whose argument is a key or a path, with the argument;
+    // \\[a-zA-Z@]+\*?     any other command name.
+    // A comment, outside group 1, is stepped over: it is protected strictly by `protect_latex_comments`, and formulae
+    // by `protect_latex_math`, both of which run earlier.
+    format!(r"\\%|{LATEX_COMMENT}|({}|\\[$\\]|\\(?:{KEYS})\*?(?:\[[^\]]*\])*\{{[^}}]*\}}|\\[a-zA-Z@]+\*?)", latex_verbatim_pattern())
+}
+
+/// The phone numbers of Russia (+7, 8), Ukraine (+380, +38 0…, 0…), and Belarus (+375, 8 0…). Between the groups a
+/// separator `SEP` may stand: a hyphen or any dash with optional spaces, or spaces, or nothing. Alternatives:
+///   `(?:\+3(?:80|75)|\+7|\b8)SEP(?:\(\d{2,3}\)|\d{2,3})SEP\d{3}SEP\d{2}SEP\d{2}\b`   a code, a two- or three-digit
+///       operator or area code (in brackets or not), and seven digits as 3-2-2: «+7 495 123-45-67»,
+///       «+380 (44) 123 45 67», «+375 29 123-45-67», «8 029 123-45-67»;
+///   `(?:\+7|\b8)SEP(?:\(\d{4}\)|\d{4})SEP\d{2}SEP\d{2}SEP\d{2}\b`   a four-digit area code and six digits as 2-2-2:
+///       «8 (8452) 12-34-56»;
+///   `\+38SEP(?:\(0\d{2}\)|0\d{2})SEP…`   the Ukrainian «+38 (044) 123-45-67»;
+///   `(?:\(0\d{2}\)|\b0\d{2})SEP…`        the Ukrainian national «(044) 123-45-67», «050 123 45 67».
+fn phone_pattern() -> String {
+    const SEP: &str = r"(?:[ \t\u{A0}]*[-–‒−—][ \t\u{A0}]*|[ \t\u{A0}]+)?";
+    let seven = format!(r"{SEP}\d{{3}}{SEP}\d{{2}}{SEP}\d{{2}}\b");
+    format!(
+        r"(?:\+3(?:80|75)|\+7|\b8){SEP}(?:\(\d{{2,3}}\)|\d{{2,3}}){seven}|(?:\+7|\b8){SEP}(?:\(\d{{4}}\)|\d{{4}}){SEP}\d{{2}}{SEP}\d{{2}}{SEP}\d{{2}}\b|\+38{SEP}(?:\(0\d{{2}}\)|0\d{{2}}){seven}|(?:\(0\d{{2}}\)|\b0\d{{2}}){seven}"
+    )
+}
+
+/// A hyphen or any dash inside a phone number, with the spaces around it.
+static PHONE_DASH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[ \t\u{A0}]*[-–‒−—][ \t\u{A0}]*").expect("valid regex"));
+/// Spaces inside a phone number.
+static PHONE_SPACE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[ \t\u{A0}]+").expect("valid regex"));
+/// A digit glued to an opening bracket (group 1), or a closing bracket glued to a digit (group 2).
+static PHONE_BRACKET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d)\(|\)(\d)").expect("valid regex"));
+
+/// Normalise the separators of a phone number: dashes become hyphens without spaces, spaces become no-break, and
+/// the brackets around the area code are set off by no-break spaces.
+fn phone_normalised(phone: &str) -> String {
+    let phone = PHONE_DASH.replace_all(phone, "-");
+    let phone = PHONE_SPACE.replace_all(&phone, "\u{A0}");
+    PHONE_BRACKET
+        .replace_all(&phone, |caps: &Captures<'_>| match caps.get(1) {
+            Some(digit) => format!("{}\u{A0}(", digit.as_str()),
+            None => format!(")\u{A0}{}", &caps[2]),
+        })
+        .into_owned()
+}
+
+/// A phone number with its country code or national prefix (see `phone_numbers`).
+fn phone_fix(caps: &Captures<'_>) -> String {
+    phone_normalised(&caps[0])
+}
+
+/// A local phone number after its guard character (see `phone_numbers`).
+fn local_phone_fix(caps: &Captures<'_>) -> String {
+    format!("{}{}", &caps[1], phone_normalised(&caps[2]))
+}
+
+/// «3x4» → «3 × 4» with narrow no-break spaces (see `multiplication`). A hexadecimal «0x10» (zero, a glued Latin
+/// «x») is left as it is.
+fn multiplication(caps: &Captures<'_>) -> String {
+    let (left, sign, right) = (&caps[2], &caps[4], &caps[6]);
+    if left == "0" && matches!(sign, "x" | "X") && caps[3].is_empty() && caps[5].is_empty() {
+        return caps[0].to_owned();
+    }
+    format!("{}{left}\u{202F}×\u{202F}{right}{}", &caps[1], &caps[7])
+}
+
+/// The groups of a number joined by narrow no-break spaces (see `thousands_separator`).
+fn thousands_replacement(caps: &Captures<'_>) -> String {
+    let groups: String = caps[3].chars().map(|c| if c.is_ascii_digit() { c } else { '\u{202F}' }).collect();
+    format!("{}{}{groups}{}", &caps[1], &caps[2], &caps[4])
+}
+
+/// The strongest space of a run: no-break, then narrow no-break, then thin (see `merge_mixed_spaces`).
+fn strongest_space(caps: &Captures<'_>) -> String {
+    let run = &caps[0];
+    ['\u{A0}', '\u{202F}', '\u{2009}'].into_iter().find(|c| run.contains(*c)).unwrap_or(' ').to_string()
+}
+
+/// `(?:ааа|ббб|…)` for every Cyrillic letter in both cases, widened to the whole word.
+fn triple_letters_pattern() -> String {
+    const LETTERS: &str = "абвгдеёжзийклмнопрстуфхцчшщъыьэюяАБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ";
+    let alternatives: Vec<String> = LETTERS.chars().map(|c| c.to_string().repeat(3)).collect();
+    format!(r"\p{{L}}*(?:{})\p{{L}}*", alternatives.join("|"))
+}
+
+/// «е» + diaeresis → «ё», «и» + breve → «й», keeping the case (see the `compose_yo` rule).
+fn compose_letter(caps: &Captures<'_>) -> String {
+    match caps[0].chars().next() {
+        Some('е') => "ё",
+        Some('Е') => "Ё",
+        Some('и') => "й",
+        _ => "Й",
+    }
+    .to_owned()
+}
+
+/// Move the full stop after the closing quotes unless it ends an abbreviation (see `period_before_quote`).
+fn period_quote_replacement(caps: &Captures<'_>) -> String {
+    // Abbreviations whose own dot must stay inside the quotes: «и др.», «отл.» (a school mark), «англ.», «букв.».
+    const ABBREVIATIONS: &[&str] = &[
+        "др", "пр", "гг", "вв", "см", "ср", "им", "св", "руб", "коп", "тыс", "стр", "рис", "табл", "илл", "гл", "отл",
+        "хор", "удовл", "неуд", "англ", "нем", "франц", "фр", "лат", "греч", "букв", "ед", "мн", "обл", "ул", "пер",
+    ];
+    let word = &caps[1];
+    let lower = word.to_lowercase();
+    let single_letter = word.chars().count() == 1 && word.chars().all(char::is_alphabetic);
+    if single_letter || ABBREVIATIONS.contains(&lower.as_str()) {
+        caps[0].to_owned()
+    } else {
+        format!("{word}{}.", &caps[2])
+    }
+}
+
+/// Map look-alike letters to digits: «О», «O» → «0», «З» → «3» (see `letters_for_digits`).
+fn letters_to_digits(caps: &Captures<'_>) -> String {
+    caps[0].chars().map(|c| match c {
+        'О' | 'O' => '0',
+        'З' => '3',
+        other => other,
+    }).collect()
+}
+
+/// Veto words of the `страховать` family, which contain «ху» + vowel innocently.
+fn obscenity_filter(caps: &Captures<'_>) -> String {
+    if caps[0].to_lowercase().contains("страху") { String::new() } else { caps[0].to_owned() }
+}
+
+/// The homograph dictionary: a lower-case word and the variants it may be read as, each with a stress mark or «ё».
+static HOMOGRAPHS: LazyLock<HashMap<String, Vec<String>>> =
+    LazyLock::new(|| parse_homographs(include_str!("../data/homographs-ru.txt")));
+
+/// Read `homographs-ru.txt`: tab-separated lines «word, variant, variant…», comments after «#». Entries differing only
+/// in case («Августа», «августа») are merged. A word with fewer than two known variants is offered a stress on each of
+/// its vowels; a word that still has fewer than two (a single vowel) is dropped. Phrases are not checked yet.
+fn parse_homographs(text: &str) -> HashMap<String, Vec<String>> {
+    let mut map: HashMap<String, Vec<String>> = HashMap::new();
+    for line in text.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()) {
+        let mut fields = line.split('\t');
+        let Some(word) = fields.next().filter(|w| !w.contains(' ')) else { continue };
+        let variants = map.entry(word.to_lowercase()).or_default();
+        for variant in fields.map(str::to_lowercase) {
+            if !variants.contains(&variant) {
+                variants.push(variant);
+            }
+        }
+    }
+    for (word, variants) in &mut map {
+        if variants.len() < 2 {
+            for variant in vowel_stresses(word) {
+                if !variants.contains(&variant) {
+                    variants.push(variant);
+                }
+            }
+        }
+    }
+    map.retain(|_, variants| variants.len() >= 2);
+    map
+}
+
+/// The word with a stress mark after each of its vowels in turn: «замок» → «за́мок», «замо́к».
+fn vowel_stresses(word: &str) -> Vec<String> {
+    word.char_indices()
+        .filter(|(_, c)| "аеиоуыэюя".contains(*c))
+        .map(|(i, c)| format!("{}\u{301}{}", &word[..i + c.len_utf8()], &word[i + c.len_utf8()..]))
+        .collect()
+}
+
+/// A dictionary variant written with the capitals of the word in the text: «Замок» + «замо́к» → «Замо́к».
+fn with_case_of(model: &str, variant: &str) -> String {
+    let mut letters = model.chars();
+    let mut out = String::with_capacity(variant.len());
+    for c in variant.chars() {
+        if c == '\u{301}' {
+            out.push(c);
+        } else if letters.next().is_some_and(char::is_uppercase) {
+            out.extend(c.to_uppercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The stressed variants of a homograph, joined by `VARIANT_SEPARATOR`, or the word itself when it is no homograph or
+/// is already settled (a stress mark or «ё» in it).
+fn homograph_stresses(caps: &Captures<'_>) -> String {
+    let word = &caps[0];
+    if word.contains(['\u{301}', 'ё', 'Ё']) {
+        return word.to_owned();
+    }
+    match HOMOGRAPHS.get(&word.to_lowercase()) {
+        Some(variants) => {
+            variants.iter().map(|v| with_case_of(word, v)).collect::<Vec<_>>().join(&VARIANT_SEPARATOR.to_string())
+        }
+        None => word.to_owned(),
+    }
+}
+
+/// The depth of round brackets at the end of `text`: each «(» opens, each «)» closes, never below zero.
+fn bracket_depth(text: &str, open: char, close: char) -> usize {
+    text.chars().fold(0, |depth: usize, c| if c == open { depth + 1 } else if c == close { depth.saturating_sub(1) } else { depth })
+}
+
+/// Remove an emoticon with the spaces before it, keeping the brackets that belong to the text. A mouth of «)» keeps as
+/// many as are open on its line before it, a mouth of «(» as many as are closed after it: «(см. (рис. 1))» stays,
+/// «(да))» → «(да)», «(вот :))» → «(вот)», «Ура))» → «Ура». A face glued to a letter or digit, «Внимание:(см. ниже)»,
+/// is no face at all.
+fn smiley_remover() -> ContextualReplacer {
+    Box::new(|ctx: &Ctx<'_>, caps: &Captures<'_>| {
+        let m = caps.get(0).expect("group 0 always exists");
+        let whole = m.as_str();
+        if ctx.text[m.end()..].chars().next().is_some_and(char::is_alphanumeric) {
+            return whole.to_owned();
+        }
+        let face = whole.trim_start_matches([' ', '\t']);
+        let mouth = face.trim_start_matches([':', ';']).trim_start_matches('-');
+        let line_start = ctx.text[..m.start()].rfind('\n').map_or(0, |i| i + 1);
+        let line_end = ctx.text[m.end()..].find('\n').map_or(ctx.text.len(), |i| m.end() + i);
+        // Brackets open before the face on its line, and brackets closed after it (read backwards, «)» opens).
+        let open_before = bracket_depth(&ctx.text[line_start..m.start()], '(', ')');
+        let closed_after = bracket_depth(&ctx.text[m.end()..line_end].chars().rev().collect::<String>(), ')', '(');
+        let kept = if mouth.chars().all(|c| c == ')') {
+            mouth.len().min(open_before)
+        } else if mouth.chars().all(|c| c == '(') {
+            mouth.len().min(closed_after)
+        } else {
+            0
+        };
+        match kept {
+            0 => String::new(),
+            // A bare run of brackets keeps its spaces; a face with eyes loses them along with the eyes.
+            n if face == mouth && n == mouth.len() => whole.to_owned(),
+            n if face == mouth => format!("{}{}", &whole[..whole.len() - face.len()], &mouth[..n]),
+            n => mouth[..n].to_owned(),
+        }
+    })
+}
+
+/// A double prime after a digit, unless the two apostrophes close a LaTeX-style quotation opened by «``» earlier in
+/// the same paragraph and not yet closed.
+fn double_prime_replacer() -> ContextualReplacer {
+    Box::new(|ctx: &Ctx<'_>, caps: &Captures<'_>| {
+        let start = caps.get(0).expect("group 0 always exists").start();
+        let paragraph = ctx.text[..start].rfind("\n\n").map_or(0, |i| i + 2);
+        let before = &ctx.text[paragraph..start];
+        let quoting = before.rfind("``").is_some_and(|open| before.rfind("''").is_none_or(|close| open > close));
+        if quoting { caps[0].to_owned() } else { format!("{}″", &caps[1]) }
+    })
+}
+
+/// The Unicode vulgar fraction for a numerator and a denominator, if there is one.
+fn fraction_glyph(numerator: &str, denominator: &str) -> Option<char> {
+    Some(match (numerator, denominator) {
+        ("1", "2") => '½',
+        ("1", "3") => '⅓',
+        ("2", "3") => '⅔',
+        ("1", "4") => '¼',
+        ("3", "4") => '¾',
+        ("1", "5") => '⅕',
+        ("2", "5") => '⅖',
+        ("3", "5") => '⅗',
+        ("4", "5") => '⅘',
+        ("1", "6") => '⅙',
+        ("5", "6") => '⅚',
+        ("1", "7") => '⅐',
+        ("1", "8") => '⅛',
+        ("3", "8") => '⅜',
+        ("5", "8") => '⅝',
+        ("7", "8") => '⅞',
+        ("1", "9") => '⅑',
+        ("1", "10") => '⅒',
+        _ => return None,
+    })
+}
+
+/// Replace a fraction by its Unicode sign when it stands on its own: no digit, «/», «.», or «,» glued before it, and
+/// no digit, «/», or decimal part after it.
+fn fraction_replacer() -> ContextualReplacer {
+    Box::new(|ctx: &Ctx<'_>, caps: &Captures<'_>| {
+        let m = caps.get(0).expect("group 0 always exists");
+        let before = ctx.text[..m.start()].chars().next_back();
+        let mut after = ctx.text[m.end()..].chars();
+        let (next, next2) = (after.next(), after.next());
+        let alone = !before.is_some_and(|c| c.is_ascii_digit() || "/.,".contains(c))
+            && !next.is_some_and(|c| c.is_ascii_digit() || c == '/')
+            && !(matches!(next, Some('.' | ',')) && next2.is_some_and(|c| c.is_ascii_digit()));
+        match fraction_glyph(&caps[1], &caps[2]) {
+            Some(glyph) if alone => glyph.to_string(),
+            _ => caps[0].to_owned(),
+        }
+    })
+}
+
+/// «$200» → «200\u{A0}$», «€5 млн» → «5\u{A0}млн\u{A0}€»: the guard, the amount, the multiplier, the sign, the tail.
+fn currency_replacement(caps: &Captures<'_>) -> String {
+    let multiplier = caps.get(4).map_or(String::new(), |m| format!("\u{A0}{}", m.as_str()));
+    format!("{}{}{multiplier}\u{A0}{}{}", &caps[1], &caps[3], &caps[2], &caps[5])
+}
+
+/// Digits in groups of three joined by narrow no-break spaces, counted from the right (an integer part) or from the
+/// left (a fraction).
+fn group_digits(digits: &str, from_right: bool) -> String {
+    let chars: Vec<char> = digits.chars().collect();
+    let first = if from_right { chars.len() % 3 } else { 3 };
+    let mut out = String::new();
+    for (i, c) in chars.iter().enumerate() {
+        if i > 0 && (i + 3 - first) % 3 == 0 {
+            out.push('\u{202F}');
+        }
+        out.push(*c);
+    }
+    out
+}
+
+/// Split a long number into groups of thousands, if it stands on its own (see `long_numbers`).
+fn long_number_replacer() -> ContextualReplacer {
+    Box::new(|ctx: &Ctx<'_>, caps: &Captures<'_>| {
+        let m = caps.get(0).expect("group 0 always exists");
+        let number = m.as_str();
+        let left = &ctx.text[..m.start()];
+        let glued_before = left.chars().next_back().is_some_and(|c| c.is_alphanumeric() || ".,+-/:\u{A0}\u{202F}".contains(c));
+        let after_sign = left.trim_end_matches([' ', '\t', '\u{A0}', '\u{202F}']).ends_with(['№', '#']);
+        let mut right = ctx.text[m.end()..].chars();
+        let (next, next2) = (right.next(), right.next());
+        let glued_after = next.is_some_and(|c| c.is_alphanumeric() || "-/:".contains(c))
+            || (matches!(next, Some('.' | ',')) && next2.is_some_and(|c| c.is_ascii_digit()));
+        if glued_before || after_sign || glued_after {
+            return number.to_owned();
+        }
+        let (int, sep, frac) = match number.find(['.', ',']) {
+            Some(i) => (&number[..i], &number[i..=i], &number[i + 1..]),
+            None => (number, "", ""),
+        };
+        if int.len() < 5 && frac.len() < 5 {
+            return number.to_owned();
+        }
+        let int = if int.len() >= 5 { group_digits(int, true) } else { int.to_owned() };
+        let frac = if frac.len() >= 5 { group_digits(frac, false) } else { frac.to_owned() };
+        format!("{int}{sep}{frac}")
+    })
+}
+
+/// The temperature with a narrow no-break space and a Latin scale letter: «20°с» → «20\u{202F}°C».
+fn degrees_replacement(caps: &Captures<'_>) -> String {
+    let scale = if caps[2].eq_ignore_ascii_case("f") { 'F' } else { 'C' };
+    format!("{}\u{202F}°{scale}", &caps[1])
+}
+
+/// Flag a word that repeats the previous one, case aside: «не не», «Он он». Between the two there may be only spaces
+/// (ordinary, no-break, narrow, or thin), at most one line break (a repetition across a line end is the hardest to
+/// see), and strictly protected markup such as HTML tags, which is invisible in the result: «<b>и</b> и». A protected
+/// word (a formula, an address) is never shown to the closure, so it breaks the comparison as any other word would.
+/// Returns the repeated word to flag it, or "" to let it pass.
+fn repeated_word_checker() -> ContextualReplacer {
+    let mut previous: Option<(usize, String)> = None;
+    Box::new(move |ctx: &Ctx<'_>, caps: &Captures<'_>| {
+        let word = caps.get(0).expect("group 0 always exists");
+        let lower = word.as_str().to_lowercase();
+        let repeated = previous.as_ref().is_some_and(|(end, prev)| {
+            // Walk through the gap between the words, skipping markup and counting the spaces and line breaks.
+            let (mut spaces, mut breaks) = (0, 0);
+            for (i, c) in ctx.text[*end..word.start()].char_indices() {
+                match c {
+                    _ if ctx.is_opaque(end + i) => {}
+                    // The closing «>» of a tag is left unprotected on purpose (see `protect_html`), yet is markup too.
+                    '>' if end + i > 0 && ctx.is_opaque(end + i - 1) => {}
+                    '\n' => breaks += 1,
+                    ' ' | '\t' | '\u{A0}' | '\u{202F}' | '\u{2009}' => spaces += 1,
+                    _ => return false,
+                }
+            }
+            *prev == lower && spaces + breaks > 0 && breaks <= 1
+        });
+        previous = Some((word.end(), lower));
+        if repeated { word.as_str().to_owned() } else { String::new() }
+    })
+}
+
+/// «?!» and «!!!» are accepted combinations; any other run of «?» and «!» is flagged.
+fn repeated_marks_filter(caps: &Captures<'_>) -> String {
+    if matches!(&caps[0], "?!" | "!!!") { String::new() } else { caps[0].to_owned() }
+}
+
+/// A closing bracket preceded on its line only by a number or a single letter is a list marker («1)», «а)»).
+fn unopened_bracket_filter(caps: &Captures<'_>) -> String {
+    let before = caps[0][..caps[0].len() - 1].trim();
+    let list_marker = !before.is_empty() && (before.chars().all(|c| c.is_ascii_digit()) || before.chars().count() == 1);
+    if list_marker { String::new() } else { caps[0].to_owned() }
+}
+
+/// Check the nesting of quotation marks with a stack of the open ones: «ёлочки» belong outside, „лапки“ inside;
+/// a closing mark must match the last opening one; «”» is not a Russian quotation mark at all. A blank line starts
+/// afresh, so that one mistake does not spoil the whole text. Returns the mark to flag it, or "" when it is right.
+fn quote_nesting_checker() -> StatefulReplacer {
+    let mut stack: Vec<char> = Vec::new();
+    Box::new(move |caps: &Captures<'_>| {
+        let mark = &caps[0];
+        let wrong = match mark.chars().next() {
+            Some('«') => {
+                let wrong = !stack.is_empty();
+                stack.push('«');
+                wrong
+            }
+            Some('„') => {
+                let wrong = stack.is_empty();
+                stack.push('„');
+                wrong
+            }
+            Some('»') => stack.pop() != Some('«'),
+            Some('“') => stack.pop() != Some('„'),
+            Some('”') => true,
+            _ => {
+                stack.clear();
+                false
+            }
+        };
+        if wrong { mark.to_owned() } else { String::new() }
+    })
+}
+
+/// Prepositions after which «кое» stays a separate word: «кое с кем», «кое о чём», «кое у кого».
+const KOE_PREPOSITIONS: [&str; 20] =
+    ["с", "со", "о", "об", "обо", "у", "к", "ко", "в", "во", "на", "за", "по", "про", "для", "от", "из", "до", "при", "без"];
+
+/// Pronouns and adverbs that take a hyphen after «кое-», «кой-» (the list from AV.sh, both of its variants).
+const KOE_PRONOUNS: [&str; 37] = [
+    "где", "как", "когда", "куда", "кто", "кого", "кому", "кем", "ком", "что", "чего", "чему", "чем", "чём", "какой",
+    "какого", "какому", "каким", "каком", "какая", "какую", "какое", "какие", "каких", "какими", "чей", "чьего",
+    "чьему", "чьим", "чьём", "чьё", "чья", "чьей", "чью", "чьею", "чьи", "чьих",
+];
+
+/// Decide between «кое-кто», «кое с кем», and leaving the words alone (see the `hyphen_koe` rule).
+fn koe_replacement(caps: &Captures<'_>) -> String {
+    let (koe, word) = (&caps[1], &caps[2]);
+    let trailing_hyphen = caps.get(3).is_some();
+    let lower = word.to_lowercase();
+    if KOE_PREPOSITIONS.contains(&lower.as_str()) {
+        // «кое с кем» → «кое с кем» tied; «кое-о-чём» → «кое о чём»: the hyphen after the preposition goes too.
+        format!("{koe}\u{A0}{word}{}", if trailing_hyphen { "\u{A0}" } else { "" })
+    } else if KOE_PRONOUNS.contains(&lower.as_str()) {
+        format!("{koe}-{word}{}", if trailing_hyphen { "-" } else { "" })
+    } else {
+        // «на кой чёрт» and other free combinations are not touched.
+        caps[0].to_owned()
+    }
+}
+
+/// Decide between the breakable babel hyphen `"=` and a plain hyphen in a compound word, in this order:
+/// 1. before the particles «-то», «-либо», «-нибудь», «-таки»: always `"=` («кто"=то», «кто"=нибудь»);
+/// 2. after the short prefixes and before the words of the AV.sh revert lists («из-за», «кое-кто», «ей-богу»): plain;
+/// 3. otherwise `"=` only if one of the parts has at least two vowels, that is, could itself be hyphenated
+///    («северо"=западный», but «Жан-Жак»). A dash-like sign that stays plain becomes an ordinary hyphen.
+fn latex_hyphen_replacement(caps: &Captures<'_>) -> String {
+    const PARTICLES: [&str; 4] = ["то", "либо", "нибудь", "таки"];
+    const PLAIN_AFTER: [&str; 9] = ["когда", "кто", "что", "из", "оп", "по", "ей", "кое", "кой"];
+    const PLAIN_BEFORE: [&str; 4] = ["за", "ка", "ля", "богу"];
+    let vowels = |word: &str| word.chars().filter(|c| "аоуыэяёюиеАОУЫЭЯЁЮИЕ".contains(*c)).count();
+    let (left, right) = (caps[1].to_lowercase(), caps[2].to_lowercase());
+    let breakable = if PARTICLES.contains(&right.as_str()) {
+        true
+    } else if PLAIN_AFTER.contains(&left.as_str()) || PLAIN_BEFORE.contains(&right.as_str()) {
+        false
+    } else {
+        vowels(&left) >= 2 || vowels(&right) >= 2
+    };
+    format!("{}{}{}", &caps[1], if breakable { "\u{E006}" } else { "-" }, &caps[2])
+}
+
+/// The role of a straight quote, judged by its neighbours (see `quote_role`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum QuoteRole {
+    Open,
+    Close,
+    Unknown,
+}
+
+/// The nearest character to the left of `at` (`forward == false`) or from `at` on (`forward == true`) within
+/// `[start, end)`, skipping straight quotes and strictly protected text, which is transparent: an HTML tag between a
+/// space and a quote («в <b>"доме"</b>») does not hide the space. The unprotected «>» that closes a protected tag is
+/// skipped as part of it. Text protected as a word (an address, a formula) counts as a letter: «"$x$"» is a quoted
+/// formula. `None` is the line boundary.
+fn quote_neighbour(ctx: &Ctx<'_>, start: usize, end: usize, at: usize, forward: bool) -> Option<char> {
+    let skip = |i: usize, c: char| ctx.is_opaque(i) || c == '"' || (c == '>' && i > 0 && ctx.is_opaque(i - 1));
+    let letter = |(i, c): (usize, char)| if ctx.is_protected(i) { 'a' } else { c };
+    if forward {
+        ctx.text[at..end].char_indices().map(|(i, c)| (at + i, c)).find(|&(i, c)| !skip(i, c)).map(letter)
+    } else {
+        ctx.text[start..at].char_indices().rev().map(|(i, c)| (start + i, c)).find(|&(i, c)| !skip(i, c)).map(letter)
+    }
+}
+
+/// A straight quote opens a quotation if its left neighbour is a line start, a space, an opening bracket, quote, or
+/// dash, and its right neighbour is not a space or punctuation; it closes one in the mirror case; otherwise (between
+/// two spaces, or glued on both sides) its role is unknown.
+fn quote_role(ctx: &Ctx<'_>, start: usize, end: usize, at: usize) -> QuoteRole {
+    let open_left = quote_neighbour(ctx, start, end, at, false).is_none_or(|c| c.is_whitespace() || "([{«„—–-/>".contains(c));
+    let close_right =
+        quote_neighbour(ctx, start, end, at + 1, true).is_none_or(|c| c.is_whitespace() || ".,;:!?…)]}»“—–-/<".contains(c));
+    match (open_left, close_right) {
+        (true, false) => QuoteRole::Open,
+        (false, true) => QuoteRole::Close,
+        _ => QuoteRole::Unknown,
+    }
+}
+
+/// Weigh all quotes of the line `[start, end)` and return the replacement of each straight quote by its byte
+/// offset, or nothing if the line does not resolve unambiguously. The quotes are read left to right with a stack:
+/// a straight opening quote pushes a level and becomes «» on odd levels, „“ on even ones; a closing quote pops one.
+/// Existing typographic quotes push and pop as well, but stay as they are. The line resolves if no straight quote
+/// has an unknown role, none closes an empty stack, and none stays open — with one exception after the author's
+/// rule: the last straight quote of a line, if it closes a quotation, also closes every level still opened by
+/// straight quotes of this line, so `"Броненосец "Потёмкин"` becomes «Броненосец „Потёмкин“» with a fused «“»».
+/// Thus `a "b "c" d" e` is nested («b „c“ d»), and `a "b" c "d" e` is two quotations of the first level.
+fn resolve_quote_line(ctx: &Ctx<'_>, start: usize, end: usize) -> Vec<(usize, String)> {
+    const fn glyph(level: usize, opening: bool) -> char {
+        match (level % 2 == 1, opening) {
+            (true, true) => '«',
+            (false, true) => '„',
+            (true, false) => '»',
+            (false, false) => '“',
+        }
+    }
+    // The quotes of the line that are not protected: (byte offset, character).
+    let quotes: Vec<(usize, char)> = ctx.text[start..end]
+        .char_indices()
+        .map(|(i, c)| (start + i, c))
+        .filter(|&(i, c)| matches!(c, '"' | '«' | '„' | '»' | '“') && !ctx.is_protected(i))
+        .collect();
+    // The stack holds, for each open level, whether a straight quote of this line opened it.
+    let mut stack: Vec<bool> = Vec::new();
+    let mut out = Vec::new();
+    for (n, &(at, c)) in quotes.iter().enumerate() {
+        match c {
+            '«' | '„' => stack.push(false),
+            '»' | '“' => {
+                stack.pop();
+            }
+            _ => match quote_role(ctx, start, end, at) {
+                QuoteRole::Unknown => return Vec::new(),
+                QuoteRole::Open => {
+                    stack.push(true);
+                    out.push((at, glyph(stack.len(), true).to_string()));
+                }
+                QuoteRole::Close => {
+                    let level = stack.len();
+                    if stack.pop().is_none() {
+                        return Vec::new();
+                    }
+                    let mut closing = glyph(level, false).to_string();
+                    let last_straight = quotes[n + 1..].iter().all(|&(_, c)| c != '"');
+                    if last_straight && !stack.is_empty() && stack.iter().all(|&straight| straight) {
+                        while !stack.is_empty() {
+                            closing.push(glyph(stack.len(), false));
+                            stack.pop();
+                        }
+                    }
+                    out.push((at, closing));
+                }
+            },
+        }
+    }
+    if stack.iter().any(|&straight| straight) { Vec::new() } else { out }
+}
+
+/// Build the contextual replacer for the `quotes` rule: on the first straight quote of each line the whole line is
+/// weighed by `resolve_quote_line`; every quote then takes its replacement, or stays straight if the line did not
+/// resolve (and goes to `quotes_unresolved`).
+fn quotes_resolver() -> ContextualReplacer {
+    let mut line_start = usize::MAX;
+    let mut resolved: Vec<(usize, String)> = Vec::new();
+    Box::new(move |ctx: &Ctx<'_>, caps: &Captures<'_>| {
+        let at = caps.get(0).map_or(0, |m| m.start());
+        let start = ctx.text[..at].rfind('\n').map_or(0, |i| i + 1);
+        if start != line_start {
+            line_start = start;
+            let end = ctx.text[at..].find('\n').map_or(ctx.text.len(), |i| at + i);
+            resolved = resolve_quote_line(ctx, start, end);
+        }
+        resolved.iter().find(|(pos, _)| *pos == at).map_or_else(|| caps[0].to_owned(), |(_, quote)| quote.clone())
+    })
+}
+
+/// Build the stateful replacer for the `quotes_unresolved` rule. It tracks the nesting depth: odd levels get
+/// «ёлочки», even levels get „лапки“. Existing typographic quotes are passed through unchanged but update the depth.
+fn quotes_replacer() -> StatefulReplacer {
+    let mut depth = 0_usize;
+    Box::new(move |caps: &Captures<'_>| {
+        // Existing opening and closing quotes: keep them, adjust the depth.
+        if caps.name("open").is_some() {
+            depth += 1;
+            return caps[0].to_owned();
+        }
+        if caps.name("close").is_some() {
+            depth = depth.saturating_sub(1);
+            return caps[0].to_owned();
+        }
+        // A straight quote. Its captured left context may itself be an opening quote, which must be counted.
+        let pre = caps.name("pre").map(|m| m.as_str());
+        if matches!(pre, Some("«" | "„")) {
+            depth += 1;
+        }
+        match pre {
+            // Preceded by a line start, a space, a bracket, or a dash: an opening quote one level deeper.
+            Some(pre) => {
+                depth += 1;
+                let quote = if depth % 2 == 1 { '«' } else { '„' };
+                format!("{pre}{quote}")
+            }
+            // Glued to the preceding text: a closing quote of the current level.
+            None => {
+                let quote = if depth > 0 && depth.is_multiple_of(2) { '“' } else { '»' };
+                depth = depth.saturating_sub(1);
+                quote.to_string()
+            }
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::Marked;
+    use crate::formats::Format;
+
+    /// Run a single rule on a sample and return the text.
+    fn run(id: &str, input: &str) -> String {
+        let rule = rule_by_id(id).unwrap_or_else(|| panic!("no rule {id}"));
+        let mut marked = Marked::new(input);
+        // Each kind goes through its own entry point; ambiguous rules are run in the aggressive mode, so that the
+        // sample shows the proposed replacement (the text holds each choice's default variant).
+        for step in &rule.steps {
+            match rule.kind {
+                Kind::Replace => marked.apply(step, rule.class),
+                Kind::Ambiguous => marked.propose(step, rule, true),
+                Kind::Flag => marked.flag(step, rule),
+                Kind::Protect => marked.protect(step),
+                Kind::ProtectWord => marked.protect_word(step),
+            };
+        }
+        marked.text().to_owned()
+    }
+
+    /// One sample per rule: (rule id, input, expected output).
+    const CASES: &[(&str, &str, &str)] = &[
+        ("trim_line_spaces", "  строка  \n\t\u{A0}ещё\t", "строка\nещё"),
+        ("reset_special_spaces", "a\u{A0}b\u{202F}c\u{2009} d", "a b c d"),
+        ("merge_spaces", "слова  и   пробелы\tи\tтаб", "слова и пробелы и таб"),
+        ("collapse_blank_lines", "а\n\n\n\nб\n \n\t\nв\n\nг", "а\n\nб\n\nв\n\nг"),
+        ("fix_dash_altgr", "слово —\u{A0}слово", "слово\u{A0}— слово"),
+        (
+            "ellipsis",
+            "Ну.... и что... Ушла…и не вернулась?..Да Что...? Ну?... Ах!…",
+            "Ну… и что… Ушла… и не вернулась?.. Да Что?.. Ну?.. Ах!..",
+        ),
+        ("compose_yo", "е\u{308}лка, Е\u{308}ж, и\u{306}од, Ко¨", "ёлка, Ёж, йод, Ко¨"),
+        ("remove_soft_hyphens", "пере\u{AD}нос и пере¬нос, A¬", "перенос и перенос, A¬"),
+        ("protect_latex", "$a - b$ \\cite{a-b} % x - y", "$a - b$ \\cite{a-b} % x - y"),
+        ("protect_html", "<a title=\"a - b\">x</a> &amp;Б", "<a title=\"a - b\">x</a> &amp;Б"),
+        ("hyphen_nibud", "кто нибудь и что - нибудь", "кто-нибудь и что-нибудь"),
+        ("hyphen_nibud", "кто-небудь, что небудь, КТО-НЕБУДЬ", "кто-нибудь, что-нибудь, КТО-НИБУДЬ"),
+        ("hyphen_iz_za", "Из за угла, из - под стола, из под\nнего; изза", "Из-за угла, из-под стола, из-под\nнего; изза"),
+        ("hyphen_iz_za", "по над рекой, по - за домом, по надписи, по заявке", "по-над рекой, по-за домом, по надписи, по заявке"),
+        ("hyphen_taki", "всё таки, он-таки пришёл, Меня - таки позвали", "всё-таки, он таки пришёл, Меня таки позвали"),
+        ("roman_range", "XIX - XX вв., XV—XVI века, но I - V и C-D", "XIX–XX вв., XV–XVI века, но I - V и C-D"),
+        ("unit_powers", "5 м2, 10 км^2, 3 см3, но м23 и 2м2а", "5 м², 10 км², 3 см³, но м23 и 2м2а"),
+        (
+            "space_around_brackets",
+            "оценка«отл.», «слово»бюджет, текст(см. выше)и студент(ка), f(x)\n1)Пункт",
+            "оценка «отл.», «слово» бюджет, текст (см. выше) и студент(ка), f(x)\n1) Пункт",
+        ),
+        ("space_after_punct", "Всё.453-им, рис.3, но 1,5 и 12:30", "Всё. 453-им, рис. 3, но 1,5 и 12:30"),
+        ("numeral_endings", "3-ья, 3-яя, 3-тьюю, 3-ее, 3-ии", "3-я, 3-я, 3-ю, 3-е, 3-и"),
+        (
+            "third_blunders",
+            "третия, третею, третеей, третие, третьея, но третий, две трети, третей, третьею",
+            "третья, третью, третьей, третье, третья, но третий, две трети, третей, третьею",
+        ),
+        ("nbsp_references", "в главе 3, том II, части 2, разделами 4", "в главе\u{A0}3, том\u{A0}II, части\u{A0}2, разделами\u{A0}4"),
+        ("nbsp_abbreviations", "100 г.н.э., V в. н.э.", "100 г.\u{A0}н.\u{202F}э., V в.\u{A0}н.\u{202F}э."),
+        ("hyphen_ka", "Пошли ка, гляди кась", "Пошли-ка, гляди-кась"),
+        ("hyphen_de", "шлю де поклон", "шлю-де поклон"),
+        ("protect_babel_quotes", "А.\",Б. и \"=то", "А.\",Б. и \"=то"),
+        (
+            "hyphen_koe",
+            "кое кто, кое-о-чём, кое с кем, кой куда, на кой чёрт",
+            "кое-кто, кое\u{A0}о\u{A0}чём, кое\u{A0}с кем, кой-куда, на кой чёрт",
+        ),
+        (
+            "hyphen_one_sided",
+            "когда- то, зачем -то, всё- таки, двух- и трёхкомнатные",
+            "когда-то, зачем-то, всё-таки, двух-\u{A0}и трёхкомнатные",
+        ),
+        (
+            "orphan_hyphen",
+            "красно- белый, сине -зелёный, серо– голубой",
+            "красно\u{A0}— белый, сине\u{A0}— зелёный, серо\u{A0}— голубой",
+        ),
+        ("hyphen_taki", "всё таки, Опять таки, он таки пришёл", "всё-таки, Опять-таки, он таки пришёл"),
+        ("dash_between_letters", "чёрно—белый, что–то, Бойля—Мариотта", "чёрно-белый, что-то, Бойля—Мариотта"),
+        ("number_range", "стр. 5-10, 1-2,3-4, тел. 555-35-35, 2024-12-05", "стр. 5–10, 1–2,3–4, тел. 555-35-35, 2024-12-05"),
+        ("hyphen_to_libo", "Кто то пришёл, где либо там", "Кто-то пришёл, где-либо там"),
+        ("hyphen_to_libo", "какими то, чьих либо", "какими-то, чьих-либо"),
+        ("hyphen_to_dash", "Я помню чудное мгновенье -\nПередо мной явилась ты, перене-\nсённый", "Я помню чудное мгновенье —\nПередо мной явилась ты, перене-\nсённый"),
+        ("year_range", "в 1991 - 1999 годах", "в 1991–1999 годах"),
+        (
+            "hyphen_to_dash",
+            "Он - врач.\n- Привет!\n–Да\n-то\nслово— слово и слово —слово, a − b, 5 − 3",
+            "Он — врач.\n—\u{A0}Привет!\n—\u{A0}Да\n-то\nслово — слово и слово — слово, a — b, 5 − 3",
+        ),
+        ("english_quotes", "Он сказал “привет” и ”пока”", "Он сказал \"привет\" и \"пока\""),
+        (
+            "period_before_quote",
+            "Он: «Привет.» Она: «Это др.» и «Конец.».",
+            "Он: «Привет». Она: «Это др.» и «Конец».",
+        ),
+        ("period_before_quote", "оценка «отл.», язык «англ.», но «Конец.»", "оценка «отл.», язык «англ.», но «Конец»."),
+        ("symbols", "(c) 2024, ( С ) 2025, (TM), +-5, -+ 3, --+--, +-", "© 2024, © 2025, ™, ±5, ±3, --+--, ±"),
+        ("symbols", "+-", "±"),
+        ("degrees", "Вода 100°С, мороз -5 ° c, жара 100 °F, угол 45°, 5°Сельсия", "Вода 100\u{202F}°C, мороз -5\u{202F}°C, жара 100\u{202F}°F, угол 45°, 5°Сельсия"),
+        (
+            "multiplication",
+            "3x4, 10 х 20см, 2 * 3, 1,5Х2, 3x4x5, 3 × 4, но 0x1F, 0x10, SP2 x64",
+            "3\u{202F}×\u{202F}4, 10\u{202F}×\u{202F}20см, 2\u{202F}×\u{202F}3, 1,5\u{202F}×\u{202F}2, \
+             3\u{202F}×\u{202F}4\u{202F}×\u{202F}5, 3\u{202F}×\u{202F}4, но 0x1F, 0x10, SP2 x64",
+        ),
+        ("protect_urls", "https://ya.ru/a-b?x=1, www.ya.ru.", "https://ya.ru/a-b?x=1, www.ya.ru."),
+        // `url_links` has no steps: the links appear on export (see the engine's tests).
+        ("url_links", "https://ya.ru", "https://ya.ru"),
+        (
+            "phone_numbers",
+            "+7(495)123–45–67, 8 800 555 35 35, +380 44 123 - 45 - 67, +38 (044) 1234567, +375 29 123-45-67, \
+             8 (8452) 12-34-56, (044) 123 45 67, тел. 555–35–35",
+            "+7\u{A0}(495)\u{A0}123-45-67, 8\u{A0}800\u{A0}555\u{A0}35\u{A0}35, +380\u{A0}44\u{A0}123-45-67, \
+             +38\u{A0}(044)\u{A0}1234567, +375\u{A0}29\u{A0}123-45-67, 8\u{A0}(8452)\u{A0}12-34-56, \
+             (044)\u{A0}123\u{A0}45\u{A0}67, тел. 555-35-35",
+        ),
+        ("hyphen_to_dash", "5 - 9, 5 — 9, 10 –20, но 5 − 3", "5–9, 5–9, 10–20, но 5 − 3"),
+        (
+            "thousands_separator",
+            "5 100 рублей, 1 000 000 и 12 345,6; но 495 123 45 67, 5 100-метровых, 1999 200",
+            "5\u{202F}100 рублей, 1\u{202F}000\u{202F}000 и 12\u{202F}345,6; но 495 123 45 67, 5 100-метровых, 1999 200",
+        ),
+        ("merge_mixed_spaces", "а\u{A0} б  \u{202F}в\u{2009}\u{2009}г д", "а\u{A0}б\u{202F}в\u{2009}г д"),
+        ("apostrophe", "rock'n'roll и O'Neil", "rock’n’roll и O’Neil"),
+        ("quotes", "\"Он сказал: \"привет\" и ушёл\"", "«Он сказал: „привет“ и ушёл»"),
+        (
+            "quotes",
+            "в отель \"Броненосец \"Потёмкин\" жив\" и\nв \"один\" и \"два\"\nотель \"Броненосец \"Потёмкин\"\n\"Он \"Потёмкин\"\"",
+            "в отель «Броненосец „Потёмкин“ жив» и\nв «один» и «два»\nотель «Броненосец „Потёмкин“»\n«Он „Потёмкин“»",
+        ),
+        // Unresolved lines keep their straight quotes: an odd count, a quote between spaces, a stray closing one.
+        ("quotes", "дисплей 5\" и \"цитата\nа \" б \" в", "дисплей 5\" и \"цитата\nа \" б \" в"),
+        ("quotes_unresolved", "дисплей 5\" и \"цитата", "дисплей 5» и «цитата"),
+        ("quotes", "<b>\"Жирно\"</b>", "<b>«Жирно»</b>"),
+        ("dedupe_punct", "Да,, конечно;; ладно", "Да, конечно; ладно"),
+        (
+            "dedupe_punct",
+            "Итак:: начнём; std::vector; «Ты придёшь?»? «Ура!»! «Ну…»… «Я приду!»?",
+            "Итак: начнём; std::vector; «Ты придёшь?» «Ура!» «Ну…» «Я приду!»?",
+        ),
+        ("space_before_punct", "Привет , мир ! ( скобки ) « цитата »", "Привет, мир! (скобки) «цитата»"),
+        (
+            "space_after_punct",
+            "Да,конечно!Нет:да. Ушёл.Пришёл в 12:30, \"Привет\",мир",
+            "Да, конечно! Нет: да. Ушёл. Пришёл в 12:30, \"Привет\", мир",
+        ),
+        (
+            "percent_thin_space",
+            "69 %, 58% и рост %, 5 \\%",
+            "69\u{202F}%, 58\u{202F}% и рост\u{202F}%, 5\u{202F}\\%",
+        ),
+        (
+            "internet_lowercase",
+            "Интернет есть. Нет в Интернете, но в\u{A0}Интернет-магазине",
+            "Интернет есть. Нет в интернете, но в\u{A0}интернет-магазине",
+        ),
+        ("navernoe", "Наверное, да; наверное", "Наверно, да; наверно"),
+        ("rubles", "5 р. и 10р., р. Волга", "5\u{A0}руб. и 10\u{A0}руб., р. Волга"),
+        ("ruble_sign", "5 руб. и 10\u{A0}руб., руб.", "5\u{A0}₽ и 10\u{A0}₽, руб."),
+        ("numeral_endings", "1-ый, 2-ой, 3-ий, 5-ая, 10ый", "1-й, 2-й, 3-й, 5-я, 10-й"),
+        ("abbreviation_dots", "5 шт на складе, 3 млн. рублей", "5 шт. на складе, 3 млн рублей"),
+        (
+            "nbsp_short_words",
+            "я и ты в доме, во сне, обо мне, б ещё",
+            "я\u{A0}и\u{A0}ты в\u{A0}доме, во\u{A0}сне, обо\u{A0}мне, б ещё",
+        ),
+        (
+            "nbsp_prepositions",
+            "по дороге из-за угла, то есть кто-то пришёл, испытал то самое; раз так, то иди",
+            "по\u{A0}дороге из-за\u{A0}угла, то\u{A0}есть кто-то пришёл, испытал то самое; раз так, то\u{A0}иди",
+        ),
+        ("nbsp_ne_ni", "не знаю, ни зги", "не\u{A0}знаю, ни\u{A0}зги"),
+        ("nbsp_particles", "сказал бы, пришёл ли он же", "сказал\u{A0}бы, пришёл\u{A0}ли он\u{A0}же"),
+        ("nbsp_dash", "Москва — столица\n— Да", "Москва\u{A0}— столица\n—\u{A0}Да"),
+        (
+            "nbsp_initials",
+            "А. С. Пушкин, Толстой Л. Н., М. Горький и Чехов А.",
+            "А.\u{202F}С.\u{202F}Пушкин, Толстой\u{A0}Л.\u{202F}Н., М.\u{202F}Горький и Чехов\u{A0}А.",
+        ),
+        (
+            "nbsp_units",
+            "5 кг, 10 мм, 3 см, 220 В, 2 мкм, 5 кВт, 4 ГБ, 10 мин и 1999 г., но 10Б и 5 мая; 5 кв. м, 2 куб.см, кв. км",
+            "5\u{A0}кг, 10\u{A0}мм, 3\u{A0}см, 220\u{A0}В, 2\u{A0}мкм, 5\u{A0}кВт, 4\u{A0}ГБ, 10\u{A0}мин и 1999\u{A0}г., но 10Б и 5 мая; \
+             5\u{A0}кв.\u{A0}м, 2\u{A0}куб.\u{A0}см, кв.\u{A0}км",
+        ),
+        ("nbsp_number_words", "5 раз, 3 млн и 10руб.", "5\u{A0}раз, 3\u{A0}млн и 10\u{A0}руб."),
+        (
+            "nbsp_dates",
+            "к 2000 года, в 1990 году, в 1990–1999 гг. и XIX в., годовой",
+            "к 2000\u{A0}года, в 1990\u{A0}году, в 1990–1999\u{A0}гг. и XIX\u{A0}в., годовой",
+        ),
+        (
+            "nbsp_abbreviations",
+            "т.е. и т. д., 100 н. э., н.э., с. г.",
+            "т.\u{202F}е. и т.\u{202F}д., 100\u{A0}н.\u{202F}э., н.\u{202F}э., с.\u{202F}г.",
+        ),
+        (
+            "nbsp_addresses",
+            "ул.Ленина, д. 5, корп. 2, оф. 3, г. Москва",
+            "ул.\u{A0}Ленина, д.\u{A0}5, корп.\u{A0}2, оф.\u{A0}3, г.\u{A0}Москва",
+        ),
+        ("nbsp_references", "см. выше, рис. 3, с. 15, № 3", "см.\u{A0}выше, рис.\u{A0}3, с.\u{A0}15, №\u{202F}3"),
+        ("nbsp_references", "§5, дом # 5 и C#5\n# 1. Заголовок", "§\u{202F}5, дом #\u{202F}5 и C#5\n# 1. Заголовок"),
+        (
+            "smileys_proposed",
+            "Привет :) Как дела? Ура)) (см. (рис. 1)) и (да)) Внимание:(см. ниже) :-( :D Грусть(((",
+            "Привет Как дела? Ура (см. (рис. 1)) и (да) Внимание:(см. ниже) Грусть",
+        ),
+        ("smileys_removed", "Ну ;) и (вот :)) и ладно)))", "Ну и (вот) и ладно"),
+        (
+            "math_signs",
+            "a <= b, x>=5, y != z, p ~= 3, A -> B, B <-- C, <-->, a <=> b",
+            "a\u{A0}≤ b, x\u{A0}≥ 5, y\u{A0}≠ z, p\u{A0}≈ 3, A\u{A0}→ B, B\u{A0}← C, <-->, a <=> b",
+        ),
+        ("bullet_lines", "* один\n*два\n**жирный** и * звезда", "• один\n*два\n**жирный** и * звезда"),
+        ("primes", "5'30'' и 12'' и ``в 1995'' и 6''", "5′30″ и 12″ и ``в 1995'' и 6″"),
+        (
+            "fractions",
+            "1/2 стакана, 3/4 часа, 1/3, 11/2, 1/2/2024, 2/7, 1,1/2, 1/2.5, 5/8.",
+            "½ стакана, ¾ часа, ⅓, 11/2, 1/2/2024, 2/7, 1,1/2, 1/2.5, ⅝.",
+        ),
+        (
+            "ampersand_spaces",
+            "Smith&Wesson, AT&T, M&M’s, Johnson &Johnson, текст&nbsp;",
+            "Smith & Wesson, AT&T, M&M’s, Johnson & Johnson, текст&nbsp;",
+        ),
+        ("hash_numero_proposed", "Дом #5 и C#5, (# 7), #тег\n# 1. Заголовок", "Дом №\u{202F}5 и C#5, (№\u{202F}7), #тег\n# 1. Заголовок"),
+        ("hash_numero", "Дом #\u{202F}5 и C#5", "Дом №\u{202F}5 и C#5"),
+        (
+            "currency_after_number",
+            "$200, € 5 000, $1,5 млн, US$10, $1,000,000, 300 $, ¥7.",
+            "200\u{A0}$, 5 000\u{A0}€, 1,5\u{A0}млн\u{A0}$, US$10, $1,000,000, 300 $, 7\u{A0}¥.",
+        ),
+        ("nbsp_currency", "300 $, 5€, 10  ₽", "300\u{A0}$, 5\u{A0}€, 10\u{A0}₽"),
+        (
+            "nbsp_function_words",
+            "через лес, между нами, кое-что сделал, вне себя, или так; что он сказал",
+            "через\u{A0}лес, между\u{A0}нами, кое-что сделал, вне\u{A0}себя, или\u{A0}так; что\u{A0}он\u{A0}сказал",
+        ),
+        ("nbsp_short_words", "в 1991 году и с 5 до 7", "в\u{A0}1991 году и\u{A0}с\u{A0}5 до 7"),
+        ("homographs", "Замок на двери, за́мок и всё", "Замок на двери, за́мок и всё"),
+        ("minus_sign", "Мороз -5 °C, (-3), 5-3, A-5, - 5 яблок, «-2»\n-7", "Мороз −5 °C, (−3), 5-3, A-5, - 5 яблок, «−2»\n−7"),
+        (
+            "long_numbers",
+            "Индекс 119991, 1234567 рублей, 12345,67890, 1234, +79161234567, № 12345, 3,14159265, ГОСТ 12345-78.",
+            "Индекс 119\u{202F}991, 1\u{202F}234\u{202F}567 рублей, 12\u{202F}345,678\u{202F}90, 1234, +79161234567, № 12345, \
+             3,141\u{202F}592\u{202F}65, ГОСТ 12345-78.",
+        ),
+        ("nbsp_references", "тел. +7 495, тел.(495), тел.: нет, тов. Иванов, тов. по", "тел.\u{A0}+7 495, тел.\u{A0}(495), тел.: нет, тов.\u{A0}Иванов, тов. по"),
+        ("exclamation_question", "Как!? Что?! Ну!!? Да!?\n!?", "Как?! Что?! Ну!!? Да?!\n?!"),
+        ("double_numero", "№№ 5, 6 и §§ 3–4, № 7", "№ 5, 6 и § 3–4, № 7"),
+        ("ellipsis_suspicious", "Ну.. ладно. Что.?", "Ну… ладно. Что?.."),
+        ("mark_after_quote", "как «спаситель человечества»!", "как «спаситель человечества!»"),
+        ("sentence_in_brackets", "Он ушёл. (Так было надо). Но (см. выше).", "Он ушёл. (Так было надо.) Но (см. выше)."),
+        (
+            "vy_capital",
+            "Вы пришли. Я знаю Вас и Вашу семью, но Вашингтон далеко",
+            "Вы пришли. Я знаю вас и вашу семью, но Вашингтон далеко",
+        ),
+        ("year_abbreviation", "в 1990\u{A0}году и 2000 год, но 5 лет", "в 1990\u{A0}г. и 2000\u{A0}г., но 5 лет"),
+        ("bind_numbers", "получил 5 яблок и 3\u{A0}кг", "получил 5\u{A0}яблок и 3\u{A0}кг"),
+        ("letters_for_digits", "в 2О24 году, З0 км, СО2 и O больше", "в 2024 году, 30 км, СО2 и 0 больше"),
+        ("nbsp_space_combo", "слово и «цитата\u{A0}» (да\u{A0})", "слово и «цитата» (да)"),
+        (
+            "protect_latex_math",
+            "$a$ \\(b\\) \\[c\\] $$d$$ \\begin{align*}e\\end{align*} \\$ \\verb|$| % $",
+            "$a$ \\(b\\) \\[c\\] $$d$$ \\begin{align*}e\\end{align*} \\$ \\verb|$| % $",
+        ),
+        ("protect_latex_comments", "5 \\% и \\verb|%| % комментарий", "5 \\% и \\verb|%| % комментарий"),
+        ("latex_skipped", "Он сказал: «<…> и <...> всё»", "Он сказал: «\u{E007} и \u{E007} всё»"),
+        ("dash_dialogue", "— Привет\n—\u{A0}Да", "\u{E001}Привет\n\u{E001}Да"),
+        ("dash_russian", "Москва\u{A0}— столица, а он — врач", "Москва\u{E000}столица, а он\u{E000}врач"),
+        ("dash_joint", "закон Бойля—Мариотта", "закон Бойля\u{E002}Мариотта"),
+        ("ellipsis_macros", "Что?.. Ну!.. Так...", "Что\u{E004} Ну\u{E005} Так\u{E003}"),
+        ("ellipsis_unicode_macro", "Так … и…", "Так\u{E003} и\u{E003}"),
+        (
+            "latex_hyphens",
+            "северо-западно-восточный, кто-то, кто-нибудь, из-за, кое-кто, ей-богу, Жан-Жак, чёрно—белый, Жан–Жак",
+            "северо\u{E006}западно\u{E006}восточный, кто\u{E006}то, кто\u{E006}нибудь, из-за, кое-кто, ей-богу, Жан-Жак, \
+             чёрно\u{E006}белый, Жан-Жак",
+        ),
+    ];
+
+    /// Flagging rules: (rule id, text, the flagged fragments in order). The texts include innocent look-alikes that
+    /// must not be flagged («хлеб», «застрахую», «Богдан», the range «5–10», the list marker «1)»).
+    const FLAG_CASES: &[(&str, &str, &[&str])] = &[
+        ("obscenities", "Хлеб, застрахую, небо, хуёвый день, ёб твою", &["хуёвый", "ёб"]),
+        ("religious_words", "Бог знает, господа, Господи, богатый Богдан", &["Бог", "господа", "Господи"]),
+        ("brand_names", "в Инстаграме и Фейсбуке", &["Инстаграме", "Фейсбуке"]),
+        ("roman_numerals", "XIX век и I том, но не Xbox", &["XIX", "I"]),
+        ("abbreviations_flag", "ГОСТа и СССР, но не А. или Я", &["ГОСТа", "СССР"]),
+        ("capital_mid_sentence", "Я видел Ивана. Потом, Пётр: Нет", &["Ивана", "Пётр"]),
+        ("triple_letters", "Ааа, длинношеее и шшшипение, ммм", &["длинношеее", "шшшипение", "ммм"]),
+        ("repeated_marks", "Что?! Ура!!! Да?? Нет!!", &["??", "!!"]),
+        ("missing_space_flag", "привет,world и 12:30", &[",w"]),
+        ("quote_nesting", "«Книга «Война»» и „так“ и «верно „да“» и ”это”", &["«", "„", "”", "”"]),
+        ("unpaired_brackets", "Текст (без конца\n1) пункт\nконец) тут\n(норма)", &["(", ")"]),
+        ("odd_dashes", "5–10, Москва–Петербург, −5, a − b, ‒", &["–", "−", "‒"]),
+        ("hanging_at_line_end", "перене-\nсённый «\nтекст", &["-", "«"]),
+        ("lone_numbering", "Пункты 1) первый 2) второй", &["1)", "2)"]),
+        ("line_start_lowercase", "Строка\nпродолжение\n, запятая", &["п", ","]),
+        ("double_asterisk", "**жирный** и * *", &["**", "**", "* *"]),
+        ("slash", "и/или и 1/2", &["и/или", "1/2"]),
+        ("mixed_scripts", "киpиллица и Kиев, но iPhone и PDF-файл", &["киpиллица", "Kиев"]),
+        ("double_hyphen", "слово--слово и ---- рамка, но «—» нет", &["--", "----"]),
+        (
+            "comma_before_a_no",
+            "Я пришёл а он ушёл, а она нет. Но всё же я но ты. Ток 5 А, ток а-ля, «да» а\u{A0}нет",
+            &["а", "но", "а"],
+        ),
+        ("nbsp_chains", "и\u{A0}не\u{A0}в\u{A0}доме, но\u{A0}в\u{A0}саду", &["и\u{A0}не\u{A0}в\u{A0}доме"]),
+        (
+            "repeated_words",
+            "Я я думаю, что что-то не не так. В в\nдоме «Так так»; слово.\n\nСлово, кто-то кто-то, да\n\nда",
+            &["я", "не", "в", "так", "кто-то"],
+        ),
+        (
+            "spaced_numbers",
+            "5 7-метровых шпал, 3 100-метровых, 2024 2025, но 5\u{202F}100 рублей, 10 км и 123\u{A0}45",
+            &["5 7", "3 100-метровых", "2024 2025"],
+        ),
+        ("ruble_sign_latex", "Цена 5\u{A0}₽", &["₽"]),
+        ("unusual_chars", "Обычный текст ☺ и ¨, «ёлочки» — №\u{A0}5", &["☺", "¨"]),
+    ];
+
+    /// The fragments a flagging rule marks in a text.
+    fn flagged(id: &str, input: &str) -> Vec<String> {
+        let rule = rule_by_id(id).unwrap_or_else(|| panic!("no rule {id}"));
+        let mut marked = Marked::new(input);
+        for step in &rule.steps {
+            marked.flag(step, rule);
+        }
+        assert_eq!(marked.text(), input, "a flag must not change the text");
+        marked.choices().iter().map(|c| c.variants[0].clone()).collect()
+    }
+
+    #[test]
+    fn flags_mark_exactly_the_expected_fragments() {
+        for (id, input, expected) in FLAG_CASES {
+            assert_eq!(rule_by_id(id).unwrap().kind, Kind::Flag, "rule {id}");
+            assert_eq!(flagged(id, input), *expected, "rule {id}");
+        }
+    }
+
+    /// A homograph becomes a choice with one variant per stress, written with the capitals of the text; the dictionary
+    /// fills in vowel stresses where it knows fewer than two, and a settled word is left alone.
+    #[test]
+    fn homographs_offer_every_stress() {
+        let rule = rule_by_id("homographs").unwrap();
+        let mut marked = Marked::new("Замок на замке; за́мок; всё");
+        marked.propose(&rule.steps[0], rule, true);
+        let choices = marked.choices();
+        assert_eq!(choices[0].variants, ["Замок", "За́мок", "Замо́к"]);
+        assert_eq!(choices[0].chosen, 0, "several stresses: nothing is applied by default");
+        assert!(choices.iter().all(|c| !c.variants[0].contains('\u{301}') && c.variants[0] != "всё"));
+        marked.choose(0, 2);
+        assert!(marked.export(Format::Plain, Format::Plain).starts_with("Замо́к"));
+        assert!(marked.export(Format::Latex, Format::Plain).starts_with("Зам\\'{о}к"));
+        let parsed = parse_homographs("# comment\nадов\tа́дов\nна пару\tна па́ру\nвот\nАвгуста\tа́вгуста\nавгуста\tавгу́ста\n");
+        assert_eq!(parsed["адов"], ["а́дов", "адо́в"]);
+        assert_eq!(parsed["августа"], ["а́вгуста", "авгу́ста"]);
+        assert!(!parsed.contains_key("вот") && !parsed.contains_key("на пару"));
+        assert!(HOMOGRAPHS.len() > 1500);
+    }
+
+    /// HTML tags between two equal words do not hide the repetition, whereas a protected word between them breaks it.
+    #[test]
+    fn repeated_words_see_through_markup_but_not_through_protected_words() {
+        let mut marked = Marked::new("слово <b>слово</b> и <i>и</i>; см https://см.рф см");
+        for id in ["protect_html", "protect_urls"] {
+            let rule = rule_by_id(id).unwrap();
+            for step in &rule.steps {
+                match rule.kind {
+                    Kind::ProtectWord => marked.protect_word(step),
+                    _ => marked.protect(step),
+                };
+            }
+        }
+        let rule = rule_by_id("repeated_words").unwrap();
+        for step in &rule.steps {
+            marked.flag(step, rule);
+        }
+        let flagged: Vec<_> = marked.choices().iter().map(|c| c.variants[0].as_str()).collect();
+        assert_eq!(flagged, ["слово", "и"]);
+    }
+
+    #[test]
+    fn every_rule_belongs_to_a_listed_group() {
+        for rule in RULES.iter() {
+            assert!(GROUPS.contains(&rule.group), "rule {} has an unlisted group", rule.id);
+        }
+    }
+
+    #[test]
+    fn question_mark_after_quote_is_only_offered() {
+        // The example from book-strict.txt: here «!» belongs to the whole sentence, so the text must stay as it is
+        // in the cautious mode, while the place is offered as a choice.
+        let rule = rule_by_id("mark_after_quote").unwrap();
+        let text = "Он позиционировал себя как «спаситель человечества»!";
+        let mut marked = Marked::new(text);
+        assert_eq!(marked.propose(&rule.steps[0], rule, false), 1);
+        assert_eq!(marked.text(), text);
+        assert_eq!(marked.choices()[0].variants, ["человечества»!".to_owned(), "человечества!»".to_owned()]);
+    }
+
+    #[test]
+    fn omission_in_quotation_is_offered_not_replaced() {
+        // «<…>» stays as it is until the user chooses `\skipped{}`, which only LaTeX output distinguishes.
+        let rule = rule_by_id("latex_skipped").unwrap();
+        assert_eq!((rule.kind, rule.presets), (Kind::Ambiguous, STRICT_ONLY));
+        let mut marked = Marked::new("«Он <...> ушёл»");
+        assert_eq!(marked.propose(&rule.steps[0], rule, false), 1);
+        assert_eq!(marked.text(), "«Он <...> ушёл»");
+        marked.choose(0, 1);
+        assert_eq!(marked.export(crate::formats::Format::Latex, crate::formats::Format::Latex), "<<Он \\skipped{} ушёл>>");
+        assert_eq!(marked.export(crate::formats::Format::Plain, crate::formats::Format::Plain), "«Он <…> ушёл»");
+    }
+
+    #[test]
+    fn latex_protection_keeps_formulae_commands_and_comments() {
+        let math = rule_by_id("protect_latex_math").unwrap();
+        let comments = rule_by_id("protect_latex_comments").unwrap();
+        let rule = rule_by_id("protect_latex").unwrap();
+        let text = "$$x - y$$ \\[a - b\\] \\(c - d\\) \\begin{equation}e - f\\end{equation} \\$5 - 6\\$ $g - h$ \
+                    \\ref{s-1} \\textbf{и - так} % к - ом\n5\\% - конец";
+        let mut marked = Marked::new(text);
+        marked.protect_word(&math.steps[0]);
+        marked.protect(&comments.steps[0]);
+        marked.protect_word(&rule.steps[0]);
+        marked.apply(&tpl(r"(\S) - ", "${1} — "), ChangeClass::Punct);
+        assert_eq!(
+            marked.text(),
+            "$$x - y$$ \\[a - b\\] \\(c - d\\) \\begin{equation}e - f\\end{equation} \\$5 — 6\\$ $g - h$ \
+             \\ref{s-1} \\textbf{и — так} % к - ом\n5\\% — конец"
+        );
+    }
+
+    #[test]
+    fn all_rules_compile_and_ids_are_unique() {
+        let mut ids: Vec<&str> = RULES.iter().map(|r| r.id).collect();
+        let total = ids.len();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), total, "duplicate rule identifiers");
+    }
+
+    #[test]
+    fn every_rule_has_a_sample() {
+        for rule in RULES.iter() {
+            let sampled = CASES.iter().any(|(id, ..)| *id == rule.id) || FLAG_CASES.iter().any(|(id, ..)| *id == rule.id);
+            assert!(sampled, "rule {} has no sample in CASES or FLAG_CASES", rule.id);
+        }
+    }
+
+    #[test]
+    fn every_rule_produces_its_expected_output() {
+        for (id, input, expected) in CASES {
+            assert_eq!(run(id, input), *expected, "rule {id}");
+        }
+    }
+
+    #[test]
+    fn rules_are_idempotent_on_their_own_output() {
+        // Typographing an already typographed text must change nothing (the «повторное типографирование» test).
+        for (id, _, expected) in CASES {
+            assert_eq!(run(id, expected), *expected, "rule {id} is not idempotent");
+        }
+    }
+
+    #[test]
+    fn presets_reference_known_preset_ids() {
+        for rule in RULES.iter() {
+            for preset in rule.presets {
+                assert!(PRESETS.iter().any(|p| p.id == *preset), "rule {} names unknown preset {preset}", rule.id);
+            }
+        }
+    }
+
+    #[test]
+    fn quotes_respect_existing_typographic_quotes() {
+        assert_eq!(run("quotes", "«Книга \"Война\"»"), "«Книга „Война“»");
+        assert_eq!(run("quotes", "Слово \"раз\" и \"два\""), "Слово «раз» и «два»");
+    }
+
+    #[test]
+    fn protection_shields_babel_macros_from_spacing() {
+        // With the protection in force (LaTeX input), `",` keeps its comma glued; without it, a space is added.
+        let mut marked = Marked::new("А.\",Б. и \"Да\",нет");
+        for step in &rule_by_id("protect_babel_quotes").unwrap().steps {
+            marked.protect(step);
+        }
+        for step in &rule_by_id("space_after_punct").unwrap().steps {
+            marked.apply(step, ChangeClass::Space);
+        }
+        assert_eq!(marked.text(), "А.\",Б. и \"Да\",нет");
+        assert_eq!(run("space_after_punct", "А.\",Б."), "А.\", Б.");
+    }
+
+    #[test]
+    fn ambiguous_rules_only_mark_in_the_cautious_mode() {
+        let rule = rule_by_id("orphan_hyphen").unwrap();
+        let mut marked = Marked::new("красно- белый");
+        for step in &rule.steps {
+            marked.propose(step, rule, false);
+        }
+        assert_eq!(marked.text(), "красно- белый");
+        assert_eq!(marked.pending(), 1);
+        assert!(RULES.iter().filter(|r| r.kind == Kind::Ambiguous).count() >= 3);
+    }
+
+    #[test]
+    fn change_class_names() {
+        assert_eq!(ChangeClass::Space.css(), "space");
+        assert_eq!(ChangeClass::None.css(), "none");
+        for class in ChangeClass::CHANGES {
+            assert!(!class.label().is_empty());
+        }
+        assert_eq!(ChangeClass::None.label(), "без изменений");
+    }
+}

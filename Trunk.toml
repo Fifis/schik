@@ -1,0 +1,11 @@
+# Trunk build settings: `trunk serve` for local development, `trunk build --release` for the files to upload.
+[build]
+target = "index.html"
+dist = "dist"
+# Relative paths, so that the page works from any folder on the server (for example, https://site/typograf/).
+public_url = "./"
+filehash = true
+
+[serve]
+addresses = ["127.0.0.1"]
+port = 8080

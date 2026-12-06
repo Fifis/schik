@@ -1,0 +1,47 @@
+[package]
+name = "schik-wasm"
+version = "0.1.0"
+edition = "2024"
+license = "EUPL-1.2"
+description = "ШиК — типограф для русских текстов, работающий целиком в браузере (WebAssembly)"
+publish = false
+
+# An empty workspace table detaches this crate from the old workspace in ../Cargo.toml,
+# so that it is built, tested, and deployed entirely on its own.
+[workspace]
+
+[lib]
+name = "schik_wasm"
+path = "src/lib.rs"
+
+[[bin]]
+name = "schik-wasm"
+path = "src/main.rs"
+
+# Platform-independent dependencies: the engine, the rules, and the settings use only these,
+# so `cargo test` runs natively and quickly, without a browser.
+[dependencies]
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Browser-only dependencies: compiled solely for the wasm32 target that Trunk builds.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+console_error_panic_hook = "0.1"
+web-sys = { version = "0.3", features = [
+    "Blob", "BlobPropertyBag", "ClipboardEvent", "DataTransfer", "Document", "DocumentFragment", "DomRect", "DomTokenList",
+    "Element", "Event", "EventTarget", "File", "FileList", "HtmlAnchorElement", "HtmlElement", "HtmlInputElement", "HtmlSelectElement",
+    "HtmlTextAreaElement", "KeyboardEvent", "Navigator", "Node", "NodeList", "Performance", "Range", "Response", "Selection", "Url", "Window",
+] }
+
+# Small and fast release build: the size of the .wasm file is what the visitor downloads.
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+# No `strip = true`: it would remove the `target_features` section that wasm-bindgen and wasm-opt need;
+# wasm-opt (data-wasm-opt="z" in index.html) strips the debug information itself.

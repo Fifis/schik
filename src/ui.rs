@@ -1,0 +1,602 @@
+//! Browser glue: wires the static page in `index.html` to the engine. This is thin plumbing only; all logic lives in
+//! the platform-independent modules, which are unit-tested natively.
+//!
+//! The page keeps one `State` in a thread-local cell (WebAssembly in the browser is single-threaded). Event handlers
+//! are Rust closures handed to the browser and deliberately leaked with `forget()`: they must live as long as the page.
+
+use crate::{
+    engine::{self, Marked, html_escape, visible_spaces},
+    formats::Format,
+    rules::{ChangeClass, GROUPS, Kind, PRESETS, RULES},
+    settings::Settings,
+};
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    fmt::Write as _,
+    hash::{DefaultHasher, Hash, Hasher},
+};
+use wasm_bindgen::{JsCast, prelude::*};
+use wasm_bindgen_futures::{JsFuture, spawn_local};
+use web_sys::{
+    ClipboardEvent, Document, Element, Event, EventTarget, HtmlAnchorElement, HtmlInputElement, HtmlSelectElement,
+    HtmlTextAreaElement, KeyboardEvent,
+};
+
+/// The result of the last processing, kept so that switching the output format re-renders without re-processing.
+struct LastRun {
+    marked: Marked,
+    input_format: Format,
+    /// Hash of the input text and the settings: the same pair is not processed twice.
+    key: u64,
+    /// Hash of the input text alone: when only the settings changed, the user's decisions are carried over.
+    text_key: u64,
+}
+
+/// A hash of anything hashable, for the duplicate-run guard.
+fn hash_of(value: impl Hash) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    value.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Everything the page remembers during a session.
+#[derive(Default)]
+struct State {
+    settings: Settings,
+    last: Option<LastRun>,
+    last_plain: String,
+    texts_processed: u64,
+    rule_totals: BTreeMap<&'static str, usize>,
+}
+
+thread_local! {
+    static STATE: RefCell<State> = RefCell::new(State::default());
+}
+
+// ── Small DOM helpers ────────────────────────────────────────────────────────────────────────────────────────────
+
+fn window() -> web_sys::Window {
+    web_sys::window().expect("no window")
+}
+
+fn doc() -> Document {
+    window().document().expect("no document")
+}
+
+fn by_id(id: &str) -> Element {
+    doc().get_element_by_id(id).unwrap_or_else(|| panic!("#{id} is missing in index.html"))
+}
+
+/// All elements matching a CSS selector.
+fn select_all(selector: &str) -> Vec<Element> {
+    let list = doc().query_selector_all(selector).expect("valid selector");
+    (0..list.length()).filter_map(|i| list.get(i)?.dyn_into::<Element>().ok()).collect()
+}
+
+/// Attach an event handler that lives for the lifetime of the page.
+fn on(target: &EventTarget, event: &str, handler: impl FnMut(Event) + 'static) {
+    let closure = Closure::<dyn FnMut(Event)>::new(handler);
+    target.add_event_listener_with_callback(event, closure.as_ref().unchecked_ref()).expect("add listener");
+    closure.forget();
+}
+
+/// Milliseconds since the page was opened, for timing.
+fn now() -> f64 {
+    window().performance().map_or(0.0, |p| p.now())
+}
+
+/// Append a timestamped line to the log at the bottom of the page.
+fn log(message: &str) {
+    let el = by_id("log");
+    let time = String::from(js_sys::Date::new_0().to_locale_time_string("ru-RU"));
+    let _ = el.append_with_str_1(&format!("[{time}] {message}\n"));
+    el.set_scroll_top(el.scroll_height());
+}
+
+// ── Reading and writing the controls ─────────────────────────────────────────────────────────────────────────────
+
+/// The checked radio button of a group, parsed as a format.
+fn read_format(name: &str) -> Format {
+    select_all(&format!("input[name='{name}']:checked"))
+        .first()
+        .and_then(|el| el.dyn_ref::<HtmlInputElement>()?.value().parse().ok())
+        .unwrap_or_default()
+}
+
+fn write_format(name: &str, format: Format) {
+    for el in select_all(&format!("input[name='{name}']")) {
+        if let Some(input) = el.dyn_ref::<HtmlInputElement>() {
+            input.set_checked(input.value() == format.as_str());
+        }
+    }
+}
+
+/// Copy the state of the radio buttons and checkboxes into the settings.
+fn read_settings_from_dom(settings: &mut Settings) {
+    settings.input_format = read_format("input-format");
+    settings.output_format = read_format("output-format");
+    settings.aggressive = select_all("input[name='ambiguity'][value='apply']:checked").first().is_some();
+    if let Some(select) = by_id("latex-preamble").dyn_ref::<HtmlSelectElement>() {
+        settings.latex_preamble = select.value().parse().unwrap_or_default();
+    }
+    for el in select_all("input[data-rule]") {
+        if let (Some(input), Some(id)) = (el.dyn_ref::<HtmlInputElement>(), el.get_attribute("data-rule")) {
+            settings.set_enabled(&id, input.checked());
+        }
+    }
+    settings.preset = settings.matching_preset();
+}
+
+/// Show the settings on the page: formats, checkboxes, and the highlighted preset button.
+fn write_settings_to_dom(settings: &Settings) {
+    write_format("input-format", settings.input_format);
+    write_format("output-format", settings.output_format);
+    if let Some(select) = by_id("latex-preamble").dyn_ref::<HtmlSelectElement>() {
+        select.set_value(settings.latex_preamble.as_str());
+        select.set_disabled(settings.output_format != Format::Latex);
+    }
+    for el in select_all("input[name='ambiguity']") {
+        if let Some(input) = el.dyn_ref::<HtmlInputElement>() {
+            input.set_checked((input.value() == "apply") == settings.aggressive);
+        }
+    }
+    for el in select_all("input[data-rule]") {
+        if let (Some(input), Some(id)) = (el.dyn_ref::<HtmlInputElement>(), el.get_attribute("data-rule")) {
+            input.set_checked(settings.is_enabled(&id));
+        }
+    }
+    highlight_preset(settings.preset.as_deref());
+}
+
+fn highlight_preset(active: Option<&str>) {
+    for el in select_all("button[data-preset]") {
+        let is_active = el.get_attribute("data-preset").as_deref() == active;
+        let _ = el.class_list().toggle_with_force("active", is_active);
+    }
+}
+
+/// Generate the grouped checkbox list from the rule registry; the small numbers show which presets include a rule,
+/// a question mark flags an ambiguous rule, an exclamation mark a checking rule, and a padlock a rule switched by the
+/// input format.
+fn build_rule_list(settings: &Settings) {
+    let mut html = String::new();
+    for group in GROUPS {
+        let _ = write!(html, "<fieldset><legend>{}</legend>", html_escape(group));
+        for rule in RULES.iter().filter(|r| r.group == group) {
+            let badges: Vec<String> = settings
+                .rule(rule.id)
+                .map(|s| PRESETS.iter().filter(|p| s.presets.iter().any(|x| x == p.id)).map(|p| p.number.to_string()))
+                .into_iter()
+                .flatten()
+                .chain(match rule.kind {
+                    Kind::Replace => None,
+                    Kind::Ambiguous => Some("?".to_owned()),
+                    Kind::Flag => Some("!".to_owned()),
+                    Kind::Protect | Kind::ProtectWord => Some("🔒".to_owned()),
+                })
+                .collect();
+            let _ = write!(
+                html,
+                r#"<label class="rule" title="{id}"><input type="checkbox" data-rule="{id}"><span class="swatch c-{css}"></span>{title}<small>{badges}</small></label>"#,
+                id = rule.id,
+                css = rule.class.css(),
+                title = html_escape(rule.title),
+                badges = badges.join(" "),
+            );
+        }
+        html.push_str("</fieldset>");
+    }
+    by_id("rules").set_inner_html(&html);
+}
+
+/// One button per preset.
+fn build_preset_buttons() {
+    let mut html = String::new();
+    for p in PRESETS {
+        let _ = write!(html, r#"<button type="button" data-preset="{}">{}. {}</button>"#, p.id, p.number, html_escape(p.label));
+    }
+    by_id("presets").set_inner_html(&html);
+}
+
+// ── Actions ──────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/// The «Обработать» button: read the controls, typograph the left pane, show the result on the right.
+fn process_clicked() {
+    let input = by_id("input").dyn_into::<HtmlTextAreaElement>().expect("#input is a textarea").value();
+    STATE.with_borrow_mut(|st| {
+        read_settings_from_dom(&mut st.settings);
+        highlight_preset(st.settings.preset.as_deref());
+
+        // Skip the work if neither the text nor the settings changed since the last run (protects from double clicks).
+        let key = hash_of((&input, st.settings.to_json()));
+        let text_key = hash_of(&input);
+        if st.last.as_ref().is_some_and(|last| last.key == key) {
+            log("Текст и настройки не изменились: повторная обработка пропущена.");
+            return;
+        }
+
+        // Run the engine and time it.
+        let started = now();
+        let mut outcome = engine::typograph(&input, &st.settings);
+        let elapsed = now() - started;
+
+        // The same text with other settings: the places the user has already decided keep their decisions.
+        if let Some(last) = st.last.as_ref().filter(|last| last.text_key == text_key) {
+            outcome.marked.adopt_decisions(&last.marked);
+        }
+
+        // Update the session statistics.
+        st.texts_processed += 1;
+        for count in &outcome.counts {
+            *st.rule_totals.entry(count.id).or_default() += count.n;
+        }
+
+        // Report: certain changes by class, the ambiguous places, the rules that fired, then the session.
+        let total: usize = outcome.counts.iter().filter(|c| c.kind == Kind::Replace).map(|c| c.n).sum();
+        let ambiguous = outcome.marked.choices().len();
+        let by_class: Vec<String> =
+            ChangeClass::CHANGES.iter().map(|c| format!("{} — {}", c.label(), outcome.total(*c))).collect();
+        let mut fired = outcome.counts.clone();
+        fired.sort_by(|a, b| b.n.cmp(&a.n));
+        let fired: Vec<String> = fired.iter().map(|c| format!("{} ×{}", c.title, c.n)).collect();
+        let report = format!(
+            "<div>Замен: <b>{total}</b> ({}). Неоднозначных мест: <b>{ambiguous}</b>. Символов: {}. Время: {elapsed:.1} мс.</div><div>{}</div><div>За сессию обработано текстов: {}.</div>",
+            by_class.join(", "),
+            input.chars().count(),
+            html_escape(&fired.join("; ")),
+            st.texts_processed,
+        );
+        by_id("report").set_inner_html(&report);
+        for warning in &outcome.warnings {
+            log(&format!("Предупреждение: {warning}"));
+        }
+        log(&format!("Обработано: {total} замен и {ambiguous} неоднозначных мест за {elapsed:.1} мс."));
+        if ambiguous > 0 {
+            log("Неоднозначные места подсвечены красным: наведите на них или щёлкните, чтобы выбрать вариант.");
+        }
+
+        st.last = Some(LastRun { marked: outcome.marked, input_format: st.settings.input_format, key, text_key });
+        render_output(st);
+    });
+}
+
+/// Draw the last result in the output pane in the currently selected output format.
+///
+/// Phase 1: while choices remain undecided, only they are highlighted (in red). Phase 2: once all are decided, the
+/// full three-colour highlighting of all changes appears. Flags (places to check) are orange in both phases. The scroll position is kept, so that deciding
+/// a place far down the text does not throw the reader back to the top.
+fn render_output(st: &mut State) {
+    let Some(last) = &st.last else { return };
+    let to = read_format("output-format");
+    let pending = last.marked.pending();
+    let output = by_id("output");
+    let scroll = output.scroll_top();
+    output.set_inner_html(&last.marked.to_html(to, last.input_format, pending == 0));
+    output.set_scroll_top(scroll);
+    st.last_plain = last.marked.export(to, last.input_format);
+
+    // The ambiguity toolbar is visible only when there are choices or flags at all; it counts both separately.
+    let tools = by_id("amb-tools");
+    if last.marked.choices().is_empty() {
+        let _ = tools.set_attribute("hidden", "");
+    } else {
+        let _ = tools.remove_attribute("hidden");
+        by_id("amb-count").set_text_content(Some(&pending.to_string()));
+        by_id("amb-flags").set_text_content(Some(&last.marked.pending_flags().to_string()));
+    }
+}
+
+// ── Ambiguous places ─────────────────────────────────────────────────────────────────────────────────────────────
+
+/// Open the little menu under an ambiguous place: its rule, and its variants as buttons. Invisible spaces are
+/// shown as «⍽» (no-break) and «·» (narrow); otherwise an ordinary and a no-break space would look identical.
+fn open_choice_menu(span: &Element) {
+    let Some(id) = span.get_attribute("data-choice").and_then(|v| v.parse::<usize>().ok()) else { return };
+    let menu = by_id("choice-menu");
+    let to = read_format("output-format");
+    STATE.with_borrow(|st| {
+        let Some(last) = st.last.as_ref() else { return };
+        let Some(choice) = last.marked.choices().get(id) else { return };
+        // Variants that differ only in LaTeX (a semantic marker such as `\skipped{}`) are shown in their LaTeX form,
+        // otherwise both buttons would read the same in plain text or HTML.
+        let show = |format| -> Vec<String> {
+            choice.variants.iter().map(|v| crate::formats::export(v, format, last.input_format)).collect()
+        };
+        // Whether every variant reads differently from every other.
+        let distinct = |v: &[String]| v.iter().enumerate().all(|(i, a)| v[..i].iter().all(|b| b != a));
+        let shown = match show(to) {
+            same if !distinct(&same) && !choice.is_flag() => show(Format::Latex),
+            other => other,
+        };
+        let mut html = format!(r#"<div class="choice-title">{}</div>"#, html_escape(choice.title));
+        // A flag has two identical variants: there is nothing to choose, only to acknowledge.
+        // An ambiguous place offers its original and every replacement (several for a homograph's stresses).
+        let options: Vec<(usize, &str)> = if choice.is_flag() {
+            vec![(0, "Проверено:")]
+        } else {
+            std::iter::once((0, "Оставить")).chain((1..choice.variants.len()).map(|i| (i, "Заменить на"))).collect()
+        };
+        for (variant, verb) in options {
+            let active = if choice.resolved && choice.chosen == variant { " active" } else { "" };
+            let _ = write!(
+                html,
+                r#"<button type="button" class="{active}" data-variant="{variant}">{verb} «{}»</button>"#,
+                html_escape(&visible_spaces(&shown[variant])),
+            );
+        }
+        menu.set_inner_html(&html);
+    });
+    // Place the menu just under the span, in page coordinates.
+    let rect = span.get_bounding_client_rect();
+    let (x, y) = (window().scroll_x().unwrap_or(0.0), window().scroll_y().unwrap_or(0.0));
+    let _ = menu.set_attribute("style", &format!("left:{:.0}px;top:{:.0}px", rect.left() + x, rect.bottom() + y + 2.0));
+    let _ = menu.set_attribute("data-open", &id.to_string());
+    let _ = menu.remove_attribute("hidden");
+}
+
+fn close_choice_menu() {
+    let menu = by_id("choice-menu");
+    let _ = menu.set_attribute("hidden", "");
+    let _ = menu.remove_attribute("data-open");
+}
+
+/// Settle the place whose menu is open, or (with `all`) every undecided place, and redraw.
+fn decide(variant: usize, all: bool) {
+    let open = by_id("choice-menu").get_attribute("data-open").and_then(|v| v.parse::<usize>().ok());
+    close_choice_menu();
+    STATE.with_borrow_mut(|st| {
+        let Some(last) = st.last.as_mut() else { return };
+        let before = last.marked.pending();
+        match (all, open) {
+            (true, _) => last.marked.resolve_all(variant),
+            (false, Some(id)) => last.marked.choose(id, variant),
+            (false, None) => return,
+        }
+        if before > 0 && last.marked.pending() == 0 {
+            log("Все неоднозначные места разобраны: включена полная подсветка изменений.");
+        }
+        render_output(st);
+    });
+}
+
+/// One handler for every click on the page: a variant button decides, an ambiguous place opens its menu, and a click
+/// anywhere else closes the menu.
+fn page_clicked(event: Event) {
+    let Some(target) = event.target().and_then(|t| t.dyn_into::<Element>().ok()) else { return };
+    if let Some(button) = target.closest("#choice-menu button[data-variant]").ok().flatten() {
+        let variant = button.get_attribute("data-variant").and_then(|v| v.parse().ok()).unwrap_or(0);
+        decide(variant, false);
+    } else if let Some(span) = target.closest("#output [data-choice]").ok().flatten() {
+        open_choice_menu(&span);
+    } else if target.closest("#choice-menu").ok().flatten().is_none() {
+        close_choice_menu();
+    }
+}
+
+/// Copying a selection from the output pane: put only plain text on the clipboard, never the colouring markup.
+/// `textContent` of the cloned range is used because `Selection.toString()` turns non-breaking spaces into ordinary
+/// ones in Chromium, which would silently undo half of the typographer's work.
+fn copy_selection_as_plain(event: Event) {
+    let Some(event) = event.dyn_ref::<ClipboardEvent>() else { return };
+    let Some(selection) = window().get_selection().ok().flatten() else { return };
+    let mut text = String::new();
+    for i in 0..selection.range_count() {
+        if let Some(fragment) = selection.get_range_at(i).ok().and_then(|r| r.clone_contents().ok()) {
+            text.push_str(&fragment.text_content().unwrap_or_default());
+        }
+    }
+    if let Some(data) = event.clipboard_data() {
+        let _ = data.set_data("text/plain", &text);
+        event.prevent_default();
+    }
+}
+
+/// The «Копировать» button: the whole result as plain text. `navigator.clipboard` is called through `Reflect` to
+/// avoid depending on the web-sys Clipboard API, which needs extra compiler flags in some versions.
+fn copy_all() {
+    let text = STATE.with_borrow(|st| st.last_plain.clone());
+    let navigator = window().navigator();
+    let clipboard = js_sys::Reflect::get(&navigator, &"clipboard".into()).ok().filter(|c| !c.is_undefined());
+    let write = clipboard
+        .as_ref()
+        .and_then(|c| js_sys::Reflect::get(c, &"writeText".into()).ok())
+        .and_then(|f| f.dyn_into::<js_sys::Function>().ok());
+    match (clipboard, write) {
+        (Some(clipboard), Some(write)) => {
+            let _ = write.call1(&clipboard, &text.into());
+            log("Результат скопирован в буфер обмена как простой текст.");
+        }
+        _ => log("Буфер обмена недоступен: страница должна открываться по HTTPS или с localhost."),
+    }
+}
+
+/// The sample text for each input format; the files lie next to index.html (copied there by Trunk from `static/`).
+fn sample_file(format: Format) -> &'static str {
+    match format {
+        Format::Plain => "test.txt",
+        Format::Latex => "test.tex",
+        Format::Html => "test.html",
+    }
+}
+
+/// Fetch a text file from the server, relative to the page. Errors are returned as readable messages.
+async fn fetch_text(url: &str) -> Result<String, String> {
+    let describe = |e: JsValue| e.as_string().unwrap_or_else(|| format!("{e:?}"));
+    let response: web_sys::Response =
+        JsFuture::from(window().fetch_with_str(url)).await.map_err(describe)?.dyn_into().map_err(describe)?;
+    if !response.ok() {
+        return Err(format!("HTTP {} {}", response.status(), response.status_text()));
+    }
+    let text = JsFuture::from(response.text().map_err(describe)?).await.map_err(describe)?;
+    text.as_string().ok_or_else(|| "ответ не является текстом".to_owned())
+}
+
+/// The «Пробный текст» button: fetch the sample for the chosen input format and put it into the input field. The
+/// samples are ordinary files beside the page, so they can be replaced on the server without rebuilding the module.
+fn load_sample() {
+    let name = sample_file(read_format("input-format"));
+    spawn_local(async move {
+        match fetch_text(name).await {
+            Ok(text) => {
+                by_id("input").dyn_into::<HtmlTextAreaElement>().expect("#input is a textarea").set_value(&text);
+                log(&format!("Вставлен пробный текст {name} ({} символов).", text.chars().count()));
+            }
+            Err(error) => log(&format!("Не удалось загрузить пробный текст {name}: {error}.")),
+        }
+    });
+}
+
+/// Save the settings as a JSON file through a temporary download link.
+fn export_settings() {
+    let json = STATE.with_borrow_mut(|st| {
+        read_settings_from_dom(&mut st.settings);
+        st.settings.to_json()
+    });
+    let parts = js_sys::Array::of1(&json.into());
+    let options = web_sys::BlobPropertyBag::new();
+    options.set_type("application/json");
+    let Ok(blob) = web_sys::Blob::new_with_str_sequence_and_options(&parts, &options) else { return };
+    let Ok(url) = web_sys::Url::create_object_url_with_blob(&blob) else { return };
+    if let Some(a) = doc().create_element("a").ok().and_then(|e| e.dyn_into::<HtmlAnchorElement>().ok()) {
+        a.set_href(&url);
+        a.set_download("schik-settings.json");
+        a.click();
+    }
+    let _ = web_sys::Url::revoke_object_url(&url);
+    log("Настройки сохранены в schik-settings.json.");
+}
+
+/// Load the settings from a JSON file chosen in the file input.
+fn import_settings(event: Event) {
+    let Some(input) = event.target().and_then(|t| t.dyn_into::<HtmlInputElement>().ok()) else { return };
+    let Some(file) = input.files().and_then(|files| files.get(0)) else { return };
+    input.set_value(""); // allow choosing the same file again
+    spawn_local(async move {
+        let text = JsFuture::from(file.text()).await.ok().and_then(|v| v.as_string()).unwrap_or_default();
+        match Settings::from_json(&text) {
+            Ok((settings, warnings)) => {
+                build_rule_list(&settings);
+                write_settings_to_dom(&settings);
+                STATE.with_borrow_mut(|st| st.settings = settings);
+                for warning in warnings {
+                    log(&format!("Предупреждение: {warning}"));
+                }
+                log(&format!("Настройки загружены из {}.", file.name()));
+            }
+            Err(error) => log(&error),
+        }
+    });
+}
+
+// ── Start-up ─────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/// Build the dynamic parts of the page and attach all handlers.
+pub fn start() {
+    STATE.with_borrow(|st| {
+        build_rule_list(&st.settings);
+        build_preset_buttons();
+        write_settings_to_dom(&st.settings);
+    });
+
+    on(&by_id("run"), "click", |_| process_clicked());
+
+    // Ctrl+Enter (or Cmd+Enter) in the input pane processes the text.
+    on(&by_id("input"), "keydown", |event| {
+        if let Some(key) = event.dyn_ref::<KeyboardEvent>() {
+            if (key.ctrl_key() || key.meta_key()) && key.key() == "Enter" {
+                key.prevent_default();
+                process_clicked();
+            }
+        }
+    });
+
+    // Ambiguous places: hovering or clicking opens the menu; Esc closes it; the toolbar settles all places at once.
+    on(&by_id("output"), "mouseover", |event| {
+        let target = event.target().and_then(|t| t.dyn_into::<Element>().ok());
+        if let Some(span) = target.and_then(|t| t.closest("[data-choice]").ok().flatten()) {
+            open_choice_menu(&span);
+        }
+    });
+    on(&doc(), "click", page_clicked);
+    on(&doc(), "keydown", |event| {
+        if event.dyn_ref::<KeyboardEvent>().is_some_and(|k| k.key() == "Escape") {
+            close_choice_menu();
+        }
+    });
+    on(&by_id("amb-accept-all"), "click", |_| decide(1, true));
+    on(&by_id("amb-reject-all"), "click", |_| decide(0, true));
+
+    // The input format switches the protection of babel macros: on for LaTeX, off for plain text and HTML.
+    for radio in select_all("input[name='input-format']") {
+        on(&radio, "change", |_| {
+            STATE.with_borrow_mut(|st| {
+                read_settings_from_dom(&mut st.settings);
+                st.settings.sync_auto_rules();
+                write_settings_to_dom(&st.settings);
+                let state = if st.settings.is_enabled("protect_babel_quotes") { "включена" } else { "выключена" };
+                log(&format!("Входной формат: {}; защита макросов babel {state}.", st.settings.input_format.as_str()));
+            });
+        });
+    }
+
+    // Changing the output format re-renders the last result. If it also switches the automatic rules (the LaTeX
+    // group for LaTeX output), the text is processed again, keeping the decisions already made.
+    for radio in select_all("input[name='output-format']") {
+        on(&radio, "change", |_| {
+            let rerun = STATE.with_borrow_mut(|st| {
+                let before = st.settings.to_json();
+                read_settings_from_dom(&mut st.settings);
+                st.settings.sync_auto_rules();
+                write_settings_to_dom(&st.settings);
+                let changed = st.settings.to_json() != before && st.last.is_some();
+                if !changed {
+                    render_output(st);
+                }
+                changed
+            });
+            if rerun {
+                log("Выходной формат сменился: правила LaTeX переключены, текст обработан заново.");
+                process_clicked();
+            }
+        });
+    }
+
+    // The LaTeX preamble only changes what is put around the body on export: the last result is re-rendered at once.
+    on(&by_id("latex-preamble"), "change", |_| {
+        STATE.with_borrow_mut(|st| {
+            read_settings_from_dom(&mut st.settings);
+            if let Some(last) = st.last.as_mut() {
+                last.marked.preamble = st.settings.latex_preamble;
+            }
+            render_output(st);
+            log(&format!("Преамбула LaTeX: {}.", st.settings.latex_preamble.as_str()));
+        });
+    });
+
+    // Preset buttons tick their rules; a manual tick un-highlights the preset unless the combination matches one.
+    for button in select_all("button[data-preset]") {
+        let preset = button.get_attribute("data-preset").unwrap_or_default();
+        on(&button, "click", move |_| {
+            STATE.with_borrow_mut(|st| {
+                st.settings.apply_preset(&preset);
+                write_settings_to_dom(&st.settings);
+            });
+            log(&format!("Выбрана предустановка «{preset}»."));
+        });
+    }
+    on(&by_id("rules"), "change", |_| {
+        STATE.with_borrow_mut(|st| {
+            read_settings_from_dom(&mut st.settings);
+            highlight_preset(st.settings.preset.as_deref());
+        });
+    });
+
+    on(&by_id("output"), "copy", copy_selection_as_plain);
+    on(&by_id("copy"), "click", |_| copy_all());
+    on(&by_id("sample"), "click", |_| load_sample());
+    on(&by_id("export-json"), "click", |_| export_settings());
+    on(&by_id("import-json"), "change", import_settings);
+
+    log(&format!("ШиК готов к работе: {} правил, {} предустановок.", RULES.len(), PRESETS.len()));
+}
