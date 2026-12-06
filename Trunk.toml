@@ -1,16 +1,26 @@
 # Trunk build settings: `trunk serve` for local development, `trunk build --release` for the files to upload.
 [build]
-target = "index.html"
+target = "web/index.html"
 dist = "dist"
 # Relative paths, so that the page works from any folder on the server (for example, https://site/typograf/).
 public_url = "./"
 filehash = true
+# Build with the dependency versions recorded in Cargo.lock.
+locked = true
 
 [tools]
 # Pin Binaryen: otherwise Trunk takes any `wasm-opt` on the PATH, and the old one of the system (version 108)
 # mislabels the externref table that wasm-bindgen 0.2.130 exports, so the release page fails to start
 # («WebAssembly.Table.set(): Argument 1 is invalid for table»). Version 131 is kept in ~/.cache/trunk.
 wasm_opt = "version_131"
+# The wasm-bindgen CLI must match the crate pinned in Cargo.toml byte for byte; naming it keeps the build reproducible.
+wasm_bindgen = "0.2.130"
+
+# Write the build stamp (version, date, commit) into the footer of the page.
+[[hooks]]
+stage = "post_build"
+command = "sh"
+command_arguments = ["tools/shared/stamp-build.sh"]
 
 [serve]
 addresses = ["127.0.0.1"]

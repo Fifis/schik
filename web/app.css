@@ -1,25 +1,18 @@
-/* ШиК — the whole look of the page. Colours of the five highlight categories are defined once as variables. */
+/* ШиК — application layout, the crimson accent, and the highlight categories. The colours, fonts, and form controls
+   come from shared/triad.css, which the page loads first. Colours of the five highlight categories are defined once
+   as variables. */
 :root {
-  --bg: #fbfaf7;
-  --fg: #222;
-  --muted: #777;
-  --line: #d8d4cc;
-  --accent: #2b5ea7;
-  /* The five category colours #42d4f4, #f58231, #ffe119, #3cb44b, #4363d8, made translucent so that dark text stays
-     legible on them (and light text in the dark theme); the darker the colour, the lower its opacity. */
+  --accent: #dc143c;        /* crimson: 3.7 : 1 against --bg, for borders and focus rings */
+  --accent-text: #ff6b81;   /* 6.7 : 1, for links and emphasised text */
+  --on-accent: #ffffff;     /* 5.0 : 1 on --accent */
+  /* The five category colours #42d4f4, #f58231, #ffe119, #3cb44b, #4363d8, made translucent so that the light text of
+     the dark theme stays legible on them; the darker the colour, the lower its opacity. */
   --c-space: rgba(66, 212, 244, 0.40);
   --c-dash: rgba(245, 130, 49, 0.40);
   --c-punct: rgba(255, 225, 25, 0.45);
   --c-word: rgba(60, 180, 75, 0.40);
   --c-other: rgba(67, 99, 216, 0.33);
-  --c-amb: #d0192b;
-  font-family: "PT Serif", Georgia, serif;
-  color: var(--fg);
-  background: var(--bg);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root { --bg: #1d1d1f; --fg: #e6e3dc; --muted: #999; --line: #444; --accent: #7fb0ff; }
+  --c-amb: var(--alert);
 }
 
 body { margin: 0 auto; padding: 0 1%; max-width: 1800px; }
@@ -35,15 +28,15 @@ h3 { font-size: 1rem; margin: 0.8rem 0 0.4rem; }
 #input, .output {
   box-sizing: border-box;
   width: 100%;
-  height: 45vh;
+  height: var(--pane-height);  /* half the window, shared by the triad */
   resize: vertical;
   overflow: auto;
   padding: 0.5rem;
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  font: 15px/1.5 "PT Mono", "DejaVu Sans Mono", monospace;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  font: 15px/1.5 var(--font-pane);
   color: var(--fg);
-  background: transparent;
+  background: var(--surface);
   /* Keep line breaks and spaces exactly as in the text, but wrap long lines. */
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -87,23 +80,14 @@ h3 { font-size: 1rem; margin: 0.8rem 0 0.4rem; }
 }
 .choice-menu[hidden] { display: none; }
 .choice-title { color: var(--muted); font-size: 0.8rem; }
-.choice-menu button { text-align: left; font-family: "PT Mono", "DejaVu Sans Mono", monospace; }
+.choice-menu button { text-align: left; font-family: var(--font-pane); }
 label.block { display: block; }
 .legend { margin-left: 1rem; color: var(--muted); }
 .legend .chg { padding: 0 0.3rem; color: var(--fg); }
 
 .actions { margin: 0.6rem 0; }
-button {
-  font: inherit;
-  padding: 0.25rem 0.8rem;
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  background: transparent;
-  color: var(--fg);
-  cursor: pointer;
-}
-button:hover { border-color: var(--accent); }
-button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+button { padding: 0.25rem 0.8rem; }
+button.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
 button.active { outline: 2px solid var(--accent); }
 
 .report { min-height: 3.6em; line-height: 1.2; font-size: 0.92rem; color: var(--muted); }
@@ -145,7 +129,6 @@ button.active { outline: 2px solid var(--accent); }
   white-space: pre-wrap;
 }
 
-footer { color: var(--muted); font-size: 0.8rem; margin: 1rem 0; }
 
 /* Narrow screens: the panes stack. */
 @media (max-width: 800px) {

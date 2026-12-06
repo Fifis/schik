@@ -2,6 +2,7 @@
 name = "schik-wasm"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.100"
 license = "EUPL-1.2"
 description = "ШиК — типограф для русских текстов, работающий целиком в браузере (WebAssembly)"
 publish = false
@@ -27,7 +28,8 @@ serde_json = "1"
 
 # Browser-only dependencies: compiled solely for the wasm32 target that Trunk builds.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-wasm-bindgen = "0.2"
+# Pinned exactly, as in the other two applications: the wasm-bindgen CLI (pinned in Trunk.toml) must match it.
+wasm-bindgen = "=0.2.130"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
 console_error_panic_hook = "0.1"
@@ -43,5 +45,6 @@ opt-level = "z"
 lto = true
 codegen-units = 1
 panic = "abort"
-# No `strip = true`: it would remove the `target_features` section that wasm-bindgen and wasm-opt need;
-# wasm-opt (data-wasm-opt="z" in index.html) strips the debug information itself.
+# Strip only debug information: `strip = true` would also remove the `target_features` section that wasm-bindgen and
+# wasm-opt need. wasm-opt (data-wasm-opt="z" in web/index.html) strips the remaining debug sections itself.
+strip = "debuginfo"

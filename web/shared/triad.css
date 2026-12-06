@@ -1,0 +1,88 @@
+/* Shared stylesheet of the triad: design tokens and the common dark theme of reflower (Устражёпер), ШиК, and Ёпрст.
+   Synchronised from reconciler/shared/ by sync-shared.sh: edit it here, never in an application's web/shared/.
+
+   Each application loads this file first and then its own web/app.css, which sets the three accent tokens and adds
+   its layout and annotation classes. Contrast against --bg (WCAG 2): --fg 14.4 : 1, --muted 7.0 : 1; accents used for
+   borders and focus rings exceed 3 : 1, and --accent-text exceeds 4.5 : 1. Every application sizes its input and
+   output text fields with --pane-height. */
+
+:root {
+  color-scheme: dark;
+
+  /* Surfaces and text. */
+  --bg: #121417;
+  --surface: #1a1d22;
+  --fg: #e6e3dc;
+  --muted: #9aa0a8;
+  --line: #3a3f47;
+
+  /* Accent: borders and focus rings (--accent), links and emphasised text (--accent-text), text on an accent fill
+     (--on-accent). The neutral values below are replaced by every application. */
+  --accent: #8a8f98;
+  --accent-text: #c4c8ce;
+  --on-accent: #0b0f14;
+
+  /* The Process button, identical in the three applications: dark text, because white on #02cc5a reaches only
+     2.2 : 1, whereas #0b0f14 reaches 9 : 1. */
+  --process: #02cc5a;
+  --process-fg: #0b0f14;
+
+  /* Warnings and undecided places, legible on --bg and --surface (6.2 : 1 and 5.6 : 1). */
+  --alert: #ff5c6c;
+
+  /* Typography: system fonts only, never downloaded. Panes use a monospaced face so that spaces stay visible. */
+  --font-ui: system-ui, -apple-system, "Segoe UI", "Noto Sans", sans-serif;
+  --font-pane: ui-monospace, "DejaVu Sans Mono", "Liberation Mono", monospace;
+
+  /* Geometry. */
+  --radius: 4px;
+  --gap: 1rem;
+  /* Height of each input and output text field: half the window. dvh follows the visible viewport, so the fields
+     shrink with a mobile browser's toolbars instead of hiding beneath them. */
+  --pane-height: 50dvh;
+
+  background: var(--bg);
+  color: var(--fg);
+  font: 16px/1.5 var(--font-ui);
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+body { margin: 0; }
+
+a { color: var(--accent-text); }
+
+/* Form controls inherit the page's font and colour instead of the browser's defaults. */
+button, input, select, textarea { font: inherit; color: inherit; }
+
+textarea, select, input[type="text"], input[type="number"] {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+/* The text panes carry the application's accent, so that the three tools are told apart at a glance. */
+textarea, .pane-text { border-color: var(--accent); font-family: var(--font-pane); }
+
+button {
+  padding: 0.3rem 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  cursor: pointer;
+}
+button:hover:not(:disabled) { border-color: var(--accent); }
+button:disabled { opacity: 0.55; cursor: default; }
+
+fieldset { border: 1px solid var(--line); border-radius: var(--radius); }
+
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* The closing line: product name, copyright, licence, and the build stamp written by tools/shared/stamp-build.sh. */
+.app-footer {
+  margin: 1.5rem 0 1rem;
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 0.8rem;
+}

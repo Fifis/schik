@@ -1,0 +1,31 @@
+#!/bin/sh
+# Trunk post-build hook: writes the build stamp into the footer of the staged index.html.
+# Synchronised from reconciler/shared/ by sync-shared.sh: edit it there, not in an application's tools/shared/.
+#
+# Trunk.toml runs it from the application's root folder, where Cargo.toml and .git lie:
+#   [[hooks]]  stage = "post_build"  command = "sh"  command_arguments = ["tools/shared/stamp-build.sh"]
+# The page carries <span data-build-stamp>…</span>; its content becomes
+#   «сборка <version> · <date> · <commit>», where the commit has a «+» when the working tree has uncommitted changes,
+# followed by «(отладочная)» for debug builds (`trunk serve`, `trunk build` without --release).
+set -eu
+
+html="$TRUNK_STAGING_DIR/index.html"
+
+# The first `version = "…"` line of Cargo.toml is the [package] version.
+version=$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' Cargo.toml | head -n 1)
+date=$(date +%F)
+if commit=$(git rev-parse --short HEAD 2>/dev/null); then
+  if ! git diff --quiet HEAD -- 2>/dev/null; then
+    commit="$commit+"
+  fi
+else
+  commit="без git"
+fi
+
+stamp="сборка $version · $date · $commit"
+if [ "${TRUNK_PROFILE:-release}" != "release" ]; then
+  stamp="$stamp (отладочная)"
+fi
+
+# Replace only the contents of the marked span; the rest of the page is left exactly as Trunk wrote it.
+sed -i "s|<span data-build-stamp>[^<]*</span>|<span data-build-stamp>$stamp</span>|" "$html"

@@ -1,5 +1,5 @@
-//! Browser glue: wires the static page in `index.html` to the engine. This is thin plumbing only; all logic lives in
-//! the platform-independent modules, which are unit-tested natively.
+//! Browser glue: wires the static page in `web/index.html` to the engine. This is thin plumbing only; all logic lives
+//! in the platform-independent modules, which are unit-tested natively.
 //!
 //! The page keeps one `State` in a thread-local cell (WebAssembly in the browser is single-threaded). Event handlers
 //! are Rust closures handed to the browser and deliberately leaked with `forget()`: they must live as long as the page.
@@ -465,7 +465,7 @@ fn copy_all() {
     }
 }
 
-/// The sample text for each input format; the files lie next to index.html (copied there by Trunk from `static/`).
+/// The sample text for each input format; the files lie next to index.html (copied there by Trunk from `web/static/`).
 fn sample_file(format: Format) -> &'static str {
     match format {
         Format::Plain => "test.txt",

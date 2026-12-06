@@ -5,11 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>ШиК — типограф</title>
   <!-- Trunk directives: compile the Rust binary to WebAssembly (shrunk by wasm-opt in release builds),
-       bundle the stylesheet, and copy the Apache settings for OVH next to index.html, together with the sample
-       texts that the «Пробный текст» button fetches (they are not compiled into the WebAssembly module). -->
-  <link data-trunk rel="rust" data-bin="schik-wasm" data-wasm-opt="z">
-  <link data-trunk rel="css" href="style.css">
-  <link data-trunk rel="copy-file" href="static/.htaccess">
+       bundle the shared theme of the triad and the application stylesheet, and copy the shared Apache settings for
+       OVH next to index.html, together with the sample texts that the «Пробный текст» button fetches (they are not
+       compiled into the WebAssembly module).
+       The page lives in web/, one level below Cargo.toml, so the crate is named explicitly by `href`. -->
+  <link data-trunk rel="rust" href="../Cargo.toml" data-bin="schik-wasm" data-wasm-opt="z">
+  <link data-trunk rel="css" href="shared/triad.css">
+  <link data-trunk rel="css" href="app.css">
+  <link data-trunk rel="copy-file" href="shared/.htaccess">
   <link data-trunk rel="copy-file" href="static/test.txt">
   <link data-trunk rel="copy-file" href="static/test.tex">
   <link data-trunk rel="copy-file" href="static/test.html">
@@ -113,6 +116,12 @@
   <div id="choice-menu" class="choice-menu" role="menu" hidden></div>
 
   <noscript>Для работы типографа нужны JavaScript и WebAssembly.</noscript>
-  <footer>ШиК · EUPL-1.2</footer>
+  <!-- Product, copyright, licence, and the build stamp that tools/shared/stamp-build.sh writes after each Trunk build. -->
+  <footer class="app-footer">
+    <span lang="en-GB">Typographer ‘SchiK’</span> (типограф «ШиК») ·
+    © 2013–2026 Андрей Викторович Костырка, Анатолий Евгеньевич Ширыкалов · Распространяется на условиях лицензии
+    <a href="https://interoperable-europe.ec.europa.eu/collection/eupl" rel="license">EUPL-1.2</a> ·
+    <span data-build-stamp>сборка для разработки</span>
+  </footer>
 </body>
 </html>

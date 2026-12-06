@@ -1,0 +1,6 @@
+# The same toolchain in all three applications of the triad (reflower, Schik, Ёпрст); bump it in all three together.
+# rustup reads this file and installs the toolchain, the WebAssembly target, and the components on first use.
+[toolchain]
+channel = "1.100.1"
+targets = ["wasm32-unknown-unknown"]
+components = ["rustfmt", "clippy"]

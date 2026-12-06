@@ -26,42 +26,9 @@
 2. Установить bundler веб-приложений Trunk: `rustup target add wasm32-unknown-unknown && cargo install --locked trunk`.
 3. *Опционально.* Установить `lftp` для загрузки файлов на сервер: `sudo apt install lftp`.
 Затем отредактировать `~/.netrc`, защитить его через `chmod 600 ~/.netrc` и вписать в него одну строчку, заменив `YOUR_LOGIN` и `YOUR_PASSWORD` на FTP-логин и пароль: `machine ftp.clusterXXX.hosting.ovh.net login YOUR_LOGIN password YOUR_PASSWORD`.
-4. *Опционально.* Запустить из директории, в которой находится `Cargo.toml`, скрипт `deploy.sh` для сборки: `./deploy.sh ftp.MYCLUSTER.hosting.MYPROVIDER.net mysitecom/path/to/destination`, где `ftp.MYCLUSTER.hosting.MYPROVIDER.net` требуется заменить на адрес FTP-сервера, а `mysitecom/path/to/destination` — на путь к папке, где будет располагаться проект на сервере.
+4. *Опционально.* Запустить из директории, в которой находится `Cargo.toml`, скрипт `./deploy.sh`. Он прогоняет тесты (`cargo test`), собирает выпуск (`trunk build --release`) и после подтверждения зеркалирует `dist/` по SFTP в папку `kostyrkalu/tools/schik` на `ftp.cluster027.hosting.ovh.net`; адрес и папку можно сменить переменными окружения `OVH_HOST` и `OVH_DIR`. Ключ `--build-only` только собирает `dist/`, ключ `--yes` загружает без вопроса. Файлы на сервере, которых нет в `dist/`, удаляются (старые сборки с хешами в именах), поэтому папка на сервере должна принадлежать только ШиК. Ключ хоста SFTP нужно один раз принять вручную: `sftp LOGIN@HOST`.
 
-Содержимое `deploy.sh`:
-
-```bash
-#!/usr/bin/env bash
-# Build the release version and mirror dist/ to the OVH web hosting over FTPS.
-#
-# Usage:  ./deploy.sh ftp.cluster000.hosting.ovh.net mysitecom/path/to/destination
-#
-# The login and password are NOT stored here: put them into ~/.netrc (chmod 600) as
-#   machine ftp.clusterXXX.hosting.ovh.net login YOUR_FTP_LOGIN password YOUR_FTP_PASSWORD
-# lftp reads that file automatically. Requires: sudo apt install lftp
-set -euo pipefail
-
-host="${1:?FTP host, e.g. ftp.cluster000.hosting.ovh.net}"
-remote_dir="${2:?remote folder, e.g. kostyrkalu/tools/schik}"
-
-# Build from the folder of this script, wherever it is called from.
-cd "$(dirname "$0")"
-trunk build --release
-
-# mirror -R uploads local → remote; --delete removes the old hashed .js/.wasm/.css files of previous builds,
-# so use a folder that belongs to the typographer alone. Hidden files (.htaccess) are included by mirror.
-# ftp:ssl-force encrypts the password and data (FTPS); OVH supports it.
-lftp -e "set ftp:ssl-force true; set ssl:verify-certificate yes; \
-  mkdir -p -f ${remote_dir}; mirror -R --delete --verbose dist/ ${remote_dir}/; bye" "${host}"
-
-# The first component of the FTP path is the hosting's root folder (www/, kostyrkalu/, …) and is not part of the
-# public URL: `${remote_dir#*/}` strips it, so kostyrkalu/tools/schik becomes tools/schik.
-public_path="${remote_dir#*/}"
-# The freshly built module has a content hash in its name; take it from dist/ to print a ready-made check.
-wasm_file="$(basename dist/*_bg.wasm)"
-echo "Готово. Проверьте тип .wasm (ожидается application/wasm):"
-echo "  curl -sI https://ВАШ-ДОМЕН/${public_path}/${wasm_file} | grep -i content-type"
-```
+Сама процедура общая для трёх инструментов триады (Устражёпер, ШиК, Ёпрст) и лежит в `tools/shared/deploy-common.sh`; `deploy.sh` лишь задаёт название и папку. Общие файлы (`web/shared/`, `tools/shared/`) копируются из репозитория-координатора скриптом `sync-shared.sh` и вручную здесь не правятся.
 
 При отсутствии желания ставить `lftp` можно просто собирать проект через `trunk` и загружать его через (S)FTP.
 
@@ -332,7 +299,9 @@ HTML-сущности (`&laquo;`, `&#8212;`, `&#x2014;`) раскодируют�
 | `src/formats.rs` | простой текст ⇄ HTML-мнемоники ⇄ LaTeX-команды |
 | `src/settings.rs` | состояние флажков и радиоточек, JSON |
 | `src/ui.rs` | связь со страницей (только для wasm32) |
-| `index.html`, `style.css` | разметка и оформление |
+| `web/index.html`, `web/app.css` | разметка и оформление ШиК |
+| `web/static/` | пробные тексты; Trunk копирует их в `dist/` |
+| `web/shared/`, `tools/shared/` | общие для триады тема `triad.css`, `.htaccess` для OVH, штамп сборки и процедура выкладки (копии из `reconciler/shared/`) |
 | `tests/fixtures/*-before.txt`, `*-after.txt` | «до» и «как должно быть после» для каждой предустановки |
 
 
