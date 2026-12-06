@@ -21,3 +21,6 @@ rustc-ice-*.txt
 .claude
 CLAUDE.md
 
+
+# Trunk output: rebuilt from the sources by `trunk build --release` and uploaded by hand, so it is never committed.
+/dist/
