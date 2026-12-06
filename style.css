@@ -1,15 +1,18 @@
-/* ШиК — the whole look of the page. Colours of the three highlight classes are defined once as variables. */
+/* ШиК — the whole look of the page. Colours of the five highlight categories are defined once as variables. */
 :root {
   --bg: #fbfaf7;
   --fg: #222;
   --muted: #777;
   --line: #d8d4cc;
   --accent: #2b5ea7;
-  --c-space: rgba(64, 160, 255, 0.35);
-  --c-punct: rgba(255, 150, 30, 0.40);
-  --c-other: rgba(60, 190, 90, 0.38);
+  /* The five category colours #42d4f4, #f58231, #ffe119, #3cb44b, #4363d8, made translucent so that dark text stays
+     legible on them (and light text in the dark theme); the darker the colour, the lower its opacity. */
+  --c-space: rgba(66, 212, 244, 0.40);
+  --c-dash: rgba(245, 130, 49, 0.40);
+  --c-punct: rgba(255, 225, 25, 0.45);
+  --c-word: rgba(60, 180, 75, 0.40);
+  --c-other: rgba(67, 99, 216, 0.33);
   --c-amb: #d0192b;
-  --c-flag: #d9730d;
   font-family: "PT Serif", Georgia, serif;
   color: var(--fg);
   background: var(--bg);
@@ -55,14 +58,15 @@ h3 { font-size: 1rem; margin: 0.8rem 0 0.4rem; }
 /* Highlighted changes: a background tint, so that even an invisible non-breaking space shows. */
 .chg { border-radius: 2px; }
 .c-space { background: var(--c-space); }
+.c-dash { background: var(--c-dash); }
 .c-punct { background: var(--c-punct); }
+.c-word { background: var(--c-word); }
 .c-other { background: var(--c-other); }
 
-/* Ambiguous places: red and wavy-underlined while undecided; after the decision they look like any other change. */
+/* Undecided places (ambiguous replacements and places to check alike): red and wavy-underlined; after the decision
+   they take the colour of the change they stand for, if any. */
 .amb { cursor: pointer; }
 .amb-pending { color: var(--c-amb); font-weight: bold; text-decoration: underline wavy var(--c-amb); }
-/* Places to check: orange and dotted, shown in both phases, holding nothing back. */
-.amb-flag { color: var(--c-flag); text-decoration: underline dotted var(--c-flag); }
 .amb-tools { margin-left: 1rem; }
 .amb-tools[hidden] { display: none; }
 
@@ -119,6 +123,11 @@ button.active { outline: 2px solid var(--accent); }
 .rules legend { font-weight: bold; }
 .rule { display: block; padding: 0.1rem 0; }
 .rule small { color: var(--muted); margin-left: 0.4rem; font-size: 0.75rem; }
+/* The space mode at the top of the «Пробелы» group, and the rules it switches off (greyed, ticks kept). */
+.space-mode { padding: 0.2rem 0 0.4rem; border-bottom: 1px dashed var(--line); margin-bottom: 0.3rem; }
+.space-mode label { display: inline-block; margin-right: 0.8rem; white-space: nowrap; }
+.rule.off { opacity: 0.45; }
+#latex-envs { width: 100%; box-sizing: border-box; }
 .swatch { display: inline-block; width: 0.7em; height: 0.7em; margin: 0 0.35em; border-radius: 2px; }
 
 #log {

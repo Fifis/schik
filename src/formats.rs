@@ -62,18 +62,39 @@ pub const ELLIPSIS_E: char = '\u{E005}';
 pub const HYPHEN_BREAKABLE: char = '\u{E006}';
 /// An omission inside a quotation, «<…>»; LaTeX `\skipped{}` (a custom macro).
 pub const SKIPPED: char = '\u{E007}';
+/// The TeX opening quotes ``` `` ``` read from LaTeX input. They print “ (U+201C), the same glyph as `\grqq`, so the
+/// plain character would come back as `\grqq{}`; the marker lets them return as ``` `` ```. The closing `''` needs no
+/// marker: it is decoded to ” (U+201D), which no other command prints.
+pub const QUOTE_TEX_OPEN: char = '\u{E008}';
+/// The start and the end of an unbreakable range such as «55–67» or «1991–1999»: LaTeX `\mbox{…}`, HTML
+/// `<nobr>…</nobr>`, nothing in plain text.
+pub const RANGE_OPEN: char = '\u{E009}';
+pub const RANGE_CLOSE: char = '\u{E00A}';
+/// The start and the end of a word with a hard hyphen, «3-й», «XX-го»: HTML `<nobr>…</nobr>`; nothing in LaTeX, where
+/// the hyphen itself becomes unbreakable (`HYPHEN_HARD`), and nothing in plain text.
+pub const WORD_OPEN: char = '\u{E00B}';
+pub const WORD_CLOSE: char = '\u{E00C}';
+/// A hyphen at which the line must not break: LaTeX `"~` (babel-russian), a plain hyphen elsewhere.
+pub const HYPHEN_HARD: char = '\u{E00D}';
 
-/// The plain-text and the LaTeX form of a semantic marker; `None` for ordinary characters.
-const fn semantic(ch: char) -> Option<(&'static str, &'static str)> {
+/// A semantic marker in each output format: its plain-text form, its LaTeX form, and its HTML form, where `None`
+/// means «the plain form, entity-encoded». `None` for ordinary characters.
+const fn semantic(ch: char) -> Option<(&'static str, &'static str, Option<&'static str>)> {
     match ch {
-        DASH_RU => Some(("\u{A0}— ", " \"--- ")),
-        DASH_DIALOGUE => Some(("—\u{A0}", "\"--* ")),
-        DASH_JOINT => Some(("—", "\"--~")),
-        ELLIPSIS_T => Some(("…", "\\ldotst{}")),
-        ELLIPSIS_Q => Some(("?..", "\\ldotsq{}")),
-        ELLIPSIS_E => Some(("!..", "\\ldotse{}")),
-        HYPHEN_BREAKABLE => Some(("-", "\"=")),
-        SKIPPED => Some(("<…>", "\\skipped{}")),
+        DASH_RU => Some(("\u{A0}— ", " \"--- ", None)),
+        DASH_DIALOGUE => Some(("—\u{A0}", "\"--* ", None)),
+        DASH_JOINT => Some(("—", "\"--~", None)),
+        ELLIPSIS_T => Some(("…", "\\ldotst{}", None)),
+        ELLIPSIS_Q => Some(("?..", "\\ldotsq{}", None)),
+        ELLIPSIS_E => Some(("!..", "\\ldotse{}", None)),
+        HYPHEN_BREAKABLE => Some(("-", "\"=", None)),
+        SKIPPED => Some(("<…>", "\\skipped{}", None)),
+        QUOTE_TEX_OPEN => Some(("“", "``", None)),
+        RANGE_OPEN => Some(("", "\\mbox{", Some("<nobr>"))),
+        RANGE_CLOSE => Some(("", "}", Some("</nobr>"))),
+        WORD_OPEN => Some(("", "", Some("<nobr>"))),
+        WORD_CLOSE => Some(("", "", Some("</nobr>"))),
+        HYPHEN_HARD => Some(("-", "\"~", None)),
         _ => None,
     }
 }
@@ -99,7 +120,7 @@ const HTML_MARKUP: &[(char, &str)] = &[('&', "&amp;"), ('<', "&lt;"), ('>', "&gt
 /// Typographic characters and their LaTeX (babel-russian) commands.
 const LATEX_COMMANDS: &[(char, &str)] = &[
     ('\u{A0}', "~"), ('\u{202F}', "\\,"), ('\u{2009}', "\\,"), ('\u{2011}', "\"~"), ('—', "---"), ('–', "--"), ('«', "<<"), ('»', ">>"), ('„', "\\glqq{}"),
-    ('“', "\\grqq{}"), ('…', "\\ldots{}"), ('\u{AD}', "\\-"), ('©', "\\copyright{}"), ('°', "\\textdegree{}"),
+    ('“', "\\grqq{}"), ('”', "''"), ('…', "\\ldots{}"), ('\u{AD}', "\\-"), ('©', "\\copyright{}"), ('°', "\\textdegree{}"),
     ('№', "\\No{}"), ('§', "\\S{}"), ('±', "$\\pm$"), ('×', "$\\times$"), ('−', "$-$"),
     ('²', "\\textsuperscript{2}"), ('³', "\\textsuperscript{3}"), ('≈', "$\\approx$"), ('≠', "$\\neq$"), ('≤', "$\\leq$"),
     ('≥', "$\\geq$"), ('←', "$\\leftarrow$"), ('→', "$\\rightarrow$"), ('•', "\\textbullet{}"), ('′', "$'$"), ('″', "$''$"),
@@ -128,10 +149,12 @@ pub fn export(text: &str, to: Format, from: Format) -> String {
     let mut out = String::with_capacity(text.len() + text.len() / 8);
     for ch in text.chars() {
         // Semantic markers expand into their plain form (entity-encoded for HTML) or their LaTeX command.
-        if let Some((plain, latex)) = semantic(ch) {
+        if let Some((plain, latex, html)) = semantic(ch) {
             match to {
                 Format::Plain => out.push_str(plain),
                 Format::Latex => out.push_str(latex),
+                // A marker with markup of its own (`<nobr>`) writes it as it is.
+                Format::Html if html.is_some() => out.push_str(html.unwrap_or_default()),
                 Format::Html => {
                     // The plain form was produced by a rule, not taken from HTML, so its «<» is always escaped.
                     for c in plain.chars() {
@@ -175,10 +198,12 @@ static HTML_IN: LazyLock<Regex> =
 ///   `\\'\{(\p{L})\}|\\'(\p{L})` an acute accent, `\'{о}` or `\'о`: the letter with a combining stress mark;
 ///   `\\,` `\\-`                 thin space and soft hyphen;
 ///   `\\.`                       any other escaped character (`\%`, `\~`), kept verbatim so that `~` is not a tie;
-///   `---|--|~|<<|>>`            dashes, the tie, and guillemets.
+///   `---|--|~|<<|>>`            dashes, the tie, and guillemets;
+///   ``` ``|'' ```                 the TeX quotes, decoded so that `apostrophe` cannot take the first `'` of `''`
+///                               for an apostrophe (``` ``x'' ``` used to become ``` ``x’' ```).
 static LATEX_IN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#""(?:---|--\*|--~|=|,|~)|\\(ldotst|ldotsq|ldotse|ldots|dots|textellipsis|glqq|grqq|textdegree|No|copyright|skipped|S)\b(?:\{\}|[ \t]*)|\\'\{(\p{L})\}|\\'(\p{L})|\\,|\\-|\\.|---|--|~|<<|>>"#,
+        r#""(?:---|--\*|--~|=|,|~)|\\(ldotst|ldotsq|ldotse|ldots|dots|textellipsis|glqq|grqq|textdegree|No|copyright|skipped|S)\b(?:\{\}|[ \t]*)|\\'\{(\p{L})\}|\\'(\p{L})|\\,|\\-|\\.|---|--|~|<<|>>|``|''"#,
     )
     .expect("valid regex")
 });
@@ -482,6 +507,8 @@ fn decode_latex(caps: &Captures<'_>) -> String {
         "~" => "\u{A0}",
         "<<" => "«",
         ">>" => "»",
+        "``" => return QUOTE_TEX_OPEN.to_string(),
+        "''" => "”",
         "\\," => "\u{202F}",
         "\\-" => "\u{AD}",
         other => other,
@@ -503,6 +530,18 @@ mod tests {
         assert_eq!(import("в\\'{о}т т\\'ак", Format::Latex).0, "во\u{301}т та\u{301}к");
         assert_eq!(export("½ ⅓ ≤ → • 5″ 7\u{A0}€", Format::Latex, Format::Plain), "\\textonehalf{} $\\frac{1}{3}$ $\\leq$ $\\rightarrow$ \\textbullet{} 5$''$ 7~\\texteuro{}");
         assert_eq!(export("½ ≥ ″", Format::Html, Format::Plain), "&frac12; &ge; &Prime;");
+    }
+
+    /// The TeX quotes ``` `` ``` and `''` are decoded on import: the opening ones to a marker that returns to LaTeX as
+    /// ``` `` ``` (not as `\grqq{}`, which prints the same “), the closing ones to ”, which returns as `''`.
+    #[test]
+    fn tex_quotes_are_decoded_and_round_trip() {
+        let (text, _) = import("``пример'' и <<ёлочки>>, $f''(x)$", Format::Latex);
+        assert_eq!(text, "\u{E008}пример” и «ёлочки», $f''(x)$");
+        assert_eq!(export(&text, Format::Latex, Format::Latex), "``пример'' и <<ёлочки>>, $f''(x)$");
+        assert_eq!(export(&text, Format::Plain, Format::Latex), "“пример” и «ёлочки», $f''(x)$");
+        assert_eq!(export("“пример”", Format::Html, Format::Plain), "&ldquo;пример&rdquo;");
+        assert_eq!(export(&text[..text.find(' ').unwrap()], Format::Html, Format::Latex), "&ldquo;пример&rdquo;");
     }
 
     #[test]

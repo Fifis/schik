@@ -26,6 +26,66 @@ pub struct RuleSetting {
     pub params: Map<String, Value>,
 }
 
+/// What the rules may do with spaces: the three radio buttons at the top of the «Пробелы» group.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpaceMode {
+    /// «Удалить лишние пробелы»: the rules work as usual (presets 1–5).
+    #[default]
+    Clean,
+    /// «Не трогать существующие продвинутые пробелы»: no replacement may remove or change a no-break, narrow, thin, or
+    /// any other special space already in the text; ordinary spaces are processed and new no-break spaces are put.
+    KeepSpecial,
+    /// «Не трогать любые пробелы»: no replacement may remove, add, or change any whitespace at all (preset 0); the
+    /// rules of the space class are skipped altogether.
+    KeepAll,
+}
+
+impl SpaceMode {
+    /// All modes in radio-button order.
+    pub const ALL: [Self; 3] = [Self::Clean, Self::KeepSpecial, Self::KeepAll];
+
+    /// The key used in the JSON and in the radio buttons' `value`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Clean => "clean",
+            Self::KeepSpecial => "keep_special",
+            Self::KeepAll => "keep_all",
+        }
+    }
+
+    /// The label of the radio button.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Clean => "Удалить лишние пробелы",
+            Self::KeepSpecial => "Не трогать существующие продвинутые пробелы",
+            Self::KeepAll => "Не трогать любые пробелы",
+        }
+    }
+
+    /// Parse a key; unknown keys give `None`.
+    pub fn parse(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|m| m.as_str() == key)
+    }
+
+    /// The mode a preset selects: preset 0 (conversion only) touches no spaces, all others clean them.
+    pub fn of_preset(preset: &str) -> Self {
+        if preset == "convert" { Self::KeepAll } else { Self::Clean }
+    }
+
+    /// Whether this mode switches a rule off entirely, whatever its checkbox says (the page greys such checkboxes
+    /// out): with `KeepAll` every replacing rule of the space class, with `KeepSpecial` the rule that resets the
+    /// special spaces. Flags change nothing and always stay.
+    pub fn disables(self, rule: &crate::rules::Rule) -> bool {
+        use crate::rules::{ChangeClass, Kind};
+        match self {
+            Self::Clean => false,
+            Self::KeepSpecial => rule.id == "reset_special_spaces",
+            Self::KeepAll => rule.class == ChangeClass::Space && matches!(rule.kind, Kind::Replace | Kind::Ambiguous),
+        }
+    }
+}
+
 /// Everything the user can set on the page.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Settings {
@@ -42,6 +102,13 @@ pub struct Settings {
     /// What to do with the preamble of a LaTeX document when the output is LaTeX.
     #[serde(default)]
     pub latex_preamble: Preamble,
+    /// What the rules may do with spaces (see `SpaceMode`).
+    #[serde(default)]
+    pub space_mode: SpaceMode,
+    /// LaTeX environments whose content no rule may touch, as the user typed them: names separated by commas or
+    /// spaces, e.g. «tabular, array, longtable» (see `rules::latex_environments_step`).
+    #[serde(default)]
+    pub latex_protected_envs: String,
     #[serde(default)]
     pub rules: Vec<RuleSetting>,
 }
@@ -64,6 +131,8 @@ impl Default for Settings {
             preset: None,
             aggressive: false,
             latex_preamble: Preamble::Keep,
+            space_mode: SpaceMode::Clean,
+            latex_protected_envs: String::new(),
             rules,
         };
         settings.apply_preset(DEFAULT_PRESET);
@@ -73,23 +142,31 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// Tick exactly the rules whose preset list contains `preset`. Automatic rules (`AUTO_RULES`) depend on the
-    /// input format, not on the preset, and are left as they are.
+    /// Tick exactly the rules whose preset list contains `preset`, and select the preset's space mode. Automatic
+    /// rules (`AUTO_RULES`) depend on the input format, not on the preset, and are left as they are.
     pub fn apply_preset(&mut self, preset: &str) {
         for rule in self.rules.iter_mut().filter(|r| !is_auto(&r.name)) {
             rule.enabled = rule.presets.iter().any(|p| p == preset);
         }
+        self.space_mode = SpaceMode::of_preset(preset);
         self.preset = Some(preset.to_owned());
     }
 
-    /// The preset whose checkbox combination coincides with the current one, if any (automatic rules ignored).
+    /// The preset whose checkbox combination and space mode coincide with the current ones, if any (automatic rules
+    /// ignored).
     pub fn matching_preset(&self) -> Option<String> {
         PRESETS
             .iter()
             .find(|p| {
-                self.rules.iter().filter(|r| !is_auto(&r.name)).all(|r| r.enabled == r.presets.iter().any(|x| x == p.id))
+                self.space_mode == SpaceMode::of_preset(p.id)
+                    && self.rules.iter().filter(|r| !is_auto(&r.name)).all(|r| r.enabled == r.presets.iter().any(|x| x == p.id))
             })
             .map(|p| p.id.to_owned())
+    }
+
+    /// Whether a rule takes part in a run: ticked, and not switched off by the space mode.
+    pub fn is_active(&self, rule: &crate::rules::Rule) -> bool {
+        self.is_enabled(rule.id) && !self.space_mode.disables(rule)
     }
 
     /// Set the automatic rules from the formats:
@@ -139,15 +216,18 @@ impl Settings {
         merged.input_format = imported.input_format;
         merged.output_format = imported.output_format;
         merged.aggressive = imported.aggressive;
+        merged.latex_preamble = imported.latex_preamble;
+        merged.latex_protected_envs = imported.latex_protected_envs;
         merged.sync_auto_rules();
 
-        // Without rules the file is just a preset choice.
+        // Without rules the file is just a preset choice (which brings its own space mode).
         if imported.rules.is_empty() {
             if let Some(preset) = &imported.preset {
                 merged.apply_preset(preset);
             }
             return Ok((merged, warnings));
         }
+        merged.space_mode = imported.space_mode;
 
         // Replace the default entry of every known rule by the imported one.
         for rule in imported.rules {
@@ -173,6 +253,39 @@ fn is_auto(name: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// Space modes: keys, labels, the mode each preset selects, which rules a mode switches off, and the JSON.
+    #[test]
+    fn space_modes_follow_presets_and_switch_rules_off() {
+        use crate::rules::rule_by_id;
+        for mode in SpaceMode::ALL {
+            assert_eq!(SpaceMode::parse(mode.as_str()), Some(mode));
+            assert!(!mode.label().is_empty());
+        }
+        assert_eq!(SpaceMode::parse("nonsense"), None);
+        assert_eq!(SpaceMode::of_preset("convert"), SpaceMode::KeepAll);
+        assert_eq!(SpaceMode::of_preset("proof"), SpaceMode::Clean);
+        let rule = |id| rule_by_id(id).unwrap();
+        assert!(SpaceMode::KeepAll.disables(rule("merge_spaces")) && !SpaceMode::KeepAll.disables(rule("quotes")));
+        assert!(!SpaceMode::KeepAll.disables(rule("mixed_scripts")), "flags change nothing and always stay");
+        assert!(SpaceMode::KeepSpecial.disables(rule("reset_special_spaces")));
+        assert!(!SpaceMode::KeepSpecial.disables(rule("merge_spaces")));
+        assert!(!SpaceMode::Clean.disables(rule("merge_spaces")));
+        // Presets set the mode; a ticked rule that the mode switches off is enabled but not active.
+        let mut s = Settings::default();
+        s.apply_preset("convert");
+        assert_eq!((s.space_mode, s.matching_preset().as_deref()), (SpaceMode::KeepAll, Some("convert")));
+        s.apply_preset("proof");
+        assert_eq!(s.space_mode, SpaceMode::Clean);
+        s.space_mode = SpaceMode::KeepAll;
+        assert!(s.is_enabled("merge_spaces") && !s.is_active(rule("merge_spaces")));
+        assert_eq!(s.matching_preset(), None, "the proof preset cleans spaces");
+        // The mode and the protected LaTeX environments survive saving and loading.
+        s.space_mode = SpaceMode::KeepSpecial;
+        s.latex_protected_envs = "tabular, array".to_owned();
+        let (back, _) = Settings::from_json(&s.to_json()).unwrap();
+        assert_eq!((back.space_mode, back.latex_protected_envs.as_str()), (SpaceMode::KeepSpecial, "tabular, array"));
+    }
+
     #[test]
     fn default_applies_default_preset() {
         let s = Settings::default();
@@ -186,8 +299,10 @@ mod tests {
     #[test]
     fn presets_and_manual_toggles() {
         let mut s = Settings::default();
-        s.apply_preset("debug");
+        s.apply_preset("convert");
         assert!(s.rules.iter().all(|r| !r.enabled));
+        s.apply_preset("paranoia");
+        assert!(s.is_enabled("homographs") && s.is_enabled("capital_mid_sentence") && s.is_enabled("hyphen_to_libo"));
         s.apply_preset("strict");
         assert!(s.is_enabled("hyphen_to_libo"));
         s.set_enabled("quotes", false);

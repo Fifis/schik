@@ -5,7 +5,8 @@
 //! * **ambiguous** rules do not decide on their own: each place becomes a `Choice` between the original and the
 //!   replacement, which the user settles in the output pane;
 //! * **flagging** rules change nothing and only draw the user's attention to a place (an abbreviation, a capital in
-//!   the middle of a sentence); such a place is a choice whose two variants coincide;
+//!   the middle of a sentence); such a place is a choice whose two variants coincide, shown exactly like any other
+//!   ambiguous place, so that the user meets one kind of red mark only;
 //! * **protecting** rules mark text (babel macros, LaTeX formulae and commands) that no subsequent rule may touch.
 //!
 //! A flagging or protecting pattern with capture groups acts on group 1 only, and a match in which group 1 did not
@@ -15,8 +16,11 @@
 
 use crate::{
     formats::{self, Format, FragmentEnd, Preamble},
-    rules::{AMBIGUOUS_IN_LATEX, ChangeClass, Ctx, Kind, RULES, Rep, Rule, Step, URL_PATTERN, VARIANT_SEPARATOR},
-    settings::Settings,
+    rules::{
+        AMBIGUOUS_IN_LATEX, ChangeClass, Ctx, Kind, RULES, Rep, Rule, Step, URL_PATTERN, VARIANT_SEPARATOR,
+        latex_environments_step,
+    },
+    settings::{Settings, SpaceMode},
 };
 
 /// What one byte of the text is.
@@ -53,6 +57,10 @@ pub struct Choice {
     pub variants: Vec<String>,
     pub chosen: usize,
     pub resolved: bool,
+    /// The class of the changes earlier rules made inside the place, or `ChangeClass::None` if it was untouched. The
+    /// place is red until the user decides; if the original is kept, it then takes this colour, so that «—» put by
+    /// the dash rule and flagged afterwards turns back into a coloured dash once acknowledged.
+    pub base: ChangeClass,
 }
 
 impl Choice {
@@ -61,7 +69,7 @@ impl Choice {
         &self.variants[self.chosen]
     }
 
-    /// A flag (a place to check) has two identical variants: there is nothing to choose, only to acknowledge.
+    /// A flag (a place to check) has two identical variants: there is nothing to replace, only to keep.
     pub fn is_flag(&self) -> bool {
         self.variants.windows(2).all(|pair| pair[0] == pair[1])
     }
@@ -75,6 +83,12 @@ enum Mode {
     Flag(&'static Rule),
     /// Protect the target; `true` protects it as a word (`Mark::Word`).
     Protect(bool),
+}
+
+/// The class of the earlier changes within some marks: the first changed byte decides (a place rarely mixes classes,
+/// and one colour per place is all the output pane can show anyway).
+fn base_class(marks: &[Mark]) -> ChangeClass {
+    marks.iter().find_map(|k| match k { Mark::Class(c) if *c != ChangeClass::None => Some(*c), _ => None }).unwrap_or_default()
 }
 
 /// The part of a match a flag or a protection applies to: group 1 if the pattern has groups (`None` if group 1 did
@@ -97,6 +111,8 @@ pub struct Marked {
     /// The preamble of the LaTeX input (up to `\begin{document}`) and its ending, cut off before processing.
     pub latex_head: String,
     pub latex_tail: String,
+    /// Which spaces replacements must leave alone (see `SpaceMode` and `space_violation`).
+    pub space_mode: SpaceMode,
 }
 
 /// A whole web address, for recognising the protected runs that `url_links` wraps.
@@ -161,6 +177,7 @@ impl Marked {
         let mut new_choices = Vec::new();
         let mut buf = String::new();
         let (mut last, mut changes) = (0, 0);
+        let space_mode = self.space_mode;
         for caps in step.re.captures_iter(src) {
             let m = caps.get(0).expect("group 0 always exists");
             // A match starting inside a word already swallowed by the previous choice (see below) is skipped.
@@ -237,6 +254,7 @@ impl Marked {
                             variants: vec![text.clone(), text],
                             chosen: 0,
                             resolved: false,
+                            base: base_class(&src_marks[r.clone()]),
                         });
                         marks.extend_from_slice(&src_marks[m.start()..r.start]);
                         marks.extend(std::iter::repeat_n(Mark::Choice(id), r.len()));
@@ -246,7 +264,12 @@ impl Marked {
                 }
                 continue;
             }
-            if buf == old || (touches_only && changes_protected(&src_marks[m.range()], old, &buf)) {
+            // No change, a change of protected text, or a change of spaces the space mode protects: the match stays.
+            // Each alternative of a proposal is checked; one offending alternative vetoes the whole place.
+            if buf == old
+                || (touches_only && changes_protected(&src_marks[m.range()], old, &buf))
+                || buf.split(VARIANT_SEPARATOR).any(|alt| space_violation(space_mode, old, alt))
+            {
                 out.push_str(old);
                 marks.extend_from_slice(&src_marks[m.range()]);
                 continue;
@@ -260,8 +283,22 @@ impl Marked {
                     out.push_str(&buf[..pre]);
                     marks.extend_from_slice(&src_marks[m.start()..m.start() + pre]);
                     let mid = &buf[pre..buf.len() - suf];
-                    out.push_str(mid);
-                    marks.extend(std::iter::repeat_n(Mark::Class(class), mid.len()));
+                    let old_mid = &old[pre..old.len() - suf];
+                    // A wrap: the replacement puts something on both sides of the original, as «55–67» →
+                    // «\u{E009}55–67\u{E00A}» does. Then there is neither a common prefix nor a common suffix, yet
+                    // the original is intact inside: it keeps its marks (the orange of its dash, say), and only what
+                    // was put around it gets this rule's class. Only content counts as a wrap, not a lone space.
+                    let wrap = mid.find(old_mid).filter(|_| old_mid.chars().any(char::is_alphanumeric));
+                    if let Some(at) = wrap {
+                        let inner = m.start() + pre..m.end() - suf;
+                        out.push_str(mid);
+                        marks.extend(std::iter::repeat_n(Mark::Class(class), at));
+                        marks.extend_from_slice(&src_marks[inner]);
+                        marks.extend(std::iter::repeat_n(Mark::Class(class), mid.len() - at - old_mid.len()));
+                    } else {
+                        out.push_str(mid);
+                        marks.extend(std::iter::repeat_n(Mark::Class(class), mid.len()));
+                    }
                     out.push_str(&buf[buf.len() - suf..]);
                     marks.extend_from_slice(&src_marks[m.end() - suf..m.end()]);
                 }
@@ -309,7 +346,11 @@ impl Marked {
                     let variants: Vec<String> = std::iter::once(old).chain(alternatives.iter().copied()).map(variant).collect();
                     // With several alternatives there is no single replacement to apply by default: the original stays.
                     let chosen = if variants.len() > 2 { 0 } else { usize::from(apply) };
-                    let choice = Choice { rule_id: rule.id, title: rule.title, class: rule.class, variants, chosen, resolved: false };
+                    // The earlier changes inside the place: the shared parts trimmed off keep their own marks, so only
+                    // the middle of the match and the word pieces taken in on either side count.
+                    let base = base_class(&src_marks[m.start() + pre - left.len()..m.end() - suf + right.len()]);
+                    let choice =
+                        Choice { rule_id: rule.id, title: rule.title, class: rule.class, variants, chosen, resolved: false, base };
                     out.push_str(choice.current());
                     marks.extend(std::iter::repeat_n(Mark::Choice(id), choice.current().len()));
                     new_choices.push(choice);
@@ -349,14 +390,9 @@ impl Marked {
         &self.choices
     }
 
-    /// The number of real choices the user has not yet decided; flags are not counted, as they hold nothing back.
+    /// The number of places the user has not yet decided, flags included: every red mark counts.
     pub fn pending(&self) -> usize {
-        self.choices.iter().filter(|c| !c.resolved && !c.is_flag()).count()
-    }
-
-    /// The number of flags the user has not yet acknowledged.
-    pub fn pending_flags(&self) -> usize {
-        self.choices.iter().filter(|c| !c.resolved && c.is_flag()).count()
+        self.choices.iter().filter(|c| !c.resolved).count()
     }
 
     /// Take over the user's decisions from an earlier run on the same text (after a change of settings or of the output
@@ -475,11 +511,11 @@ impl Marked {
 
     /// The converted text as HTML for the output pane.
     ///
-    /// While some choices are undecided (`colours == false`), only they are highlighted, in red, so that the eye is
-    /// drawn to them alone. Once all are decided, every change is coloured by its class. Flags (places to check) are
-    /// orange in both phases until acknowledged. The conversion is done run by run, so the colours survive the change
-    /// of format.
-    pub fn to_html(&self, to: Format, from: Format, colours: bool) -> String {
+    /// Everything is coloured at once, in a single pass: every certain change by its class, and every undecided place
+    /// (a choice or a flag alike) in red. A place loses its red as soon as the user decides it and takes the colour it
+    /// deserves: the class of its rule if a replacement was taken, the class of the earlier changes inside it if the
+    /// original was kept, or none. The conversion is done run by run, so the colours survive the change of format.
+    pub fn to_html(&self, to: Format, from: Format) -> String {
         let mut html = String::with_capacity(self.text.len() * 2);
         // The LaTeX preamble and ending are shown uncoloured around the body.
         let (head, tail) = self.latex_frame(to);
@@ -487,19 +523,19 @@ impl Marked {
         for (mark, text) in self.exported_runs(to, from) {
             let escaped = html_escape(&text);
             match mark {
-                Mark::Class(class) if colours && class != ChangeClass::None => {
+                Mark::Class(class) if class != ChangeClass::None => {
                     html.push_str(&format!(r#"<span class="chg c-{}">{escaped}</span>"#, class.css()));
                 }
                 Mark::Choice(id) => {
                     let choice = &self.choices[id as usize];
-                    let state = if choice.is_flag() {
-                        (if choice.resolved { "amb" } else { "amb amb-flag" }).to_owned()
-                    } else if !choice.resolved {
-                        "amb amb-pending".to_owned()
-                    } else if colours && choice.chosen >= 1 {
-                        format!("amb chg c-{}", choice.class.css())
-                    } else {
-                        "amb".to_owned()
+                    // A replacement really taken shows its rule's class; a kept original (or an acknowledged flag,
+                    // whose variants coincide) shows what earlier rules did there, if anything.
+                    let replaced = choice.current() != choice.variants[0];
+                    let state = match (choice.resolved, replaced, choice.base) {
+                        (false, _, _) => "amb amb-pending".to_owned(),
+                        (true, true, _) => format!("amb chg c-{}", choice.class.css()),
+                        (true, false, ChangeClass::None) => "amb".to_owned(),
+                        (true, false, base) => format!("amb chg c-{}", base.css()),
                     };
                     html.push_str(&format!(r#"<span class="{state}" data-choice="{id}">{escaped}</span>"#));
                 }
@@ -524,6 +560,36 @@ fn changes_protected(marks: &[Mark], old: &str, new: &str) -> bool {
         (start..end).any(is_protected)
     } else {
         start > 0 && is_protected(start - 1) && is_protected(start)
+    }
+}
+
+/// Whether replacing `old` by `new` would touch spaces that the space mode protects. Only the part that changes counts
+/// (what lies between the common prefix and suffix): «не знаю» → «не⍽знаю» changes « » into «⍽».
+/// * `KeepAll`: no whitespace may be removed, added, or changed, line breaks included;
+/// * `KeepSpecial`: no special space (anything but an ordinary space, a tab, or a line break) may be removed or changed;
+///   ordinary spaces may still become no-break ones, and new spaces may be inserted.
+fn space_violation(mode: SpaceMode, old: &str, new: &str) -> bool {
+    let pre = common_prefix_len(old, new);
+    let suf = common_suffix_len(&old[pre..], &new[pre..]);
+    let old_mid = &old[pre..old.len() - suf];
+    // A semantic marker stands for the spaces it will print (U+E000 is «⍽— »), so the new part is judged in its plain
+    // form: «Москва⍽— столица» → «Москва\u{E000}столица» keeps its no-break space and is no violation.
+    let new_mid = formats::export(&new[pre..new.len() - suf], Format::Plain, Format::Plain);
+    let spaces = |s: &str, special_only: bool| -> Vec<char> {
+        s.chars().filter(|c| c.is_whitespace() && !(special_only && matches!(c, ' ' | '\t' | '\n' | '\r'))).collect()
+    };
+    match mode {
+        SpaceMode::Clean => false,
+        // The sequence of whitespace characters must stay exactly the same.
+        SpaceMode::KeepAll => spaces(old_mid, false) != spaces(&new_mid, false),
+        // Every special space of the old part must survive, each kind at least as many times as before.
+        SpaceMode::KeepSpecial => {
+            let new_special = spaces(&new_mid, true);
+            let old_special = spaces(old_mid, true);
+            old_special.iter().any(|c| {
+                old_special.iter().filter(|x| *x == c).count() > new_special.iter().filter(|x| *x == c).count()
+            })
+        }
     }
 }
 
@@ -585,8 +651,14 @@ pub fn typograph(input: &str, settings: &Settings) -> Outcome {
     marked.preamble = settings.latex_preamble;
     marked.latex_head = head.to_owned();
     marked.latex_tail = tail.to_owned();
+    marked.space_mode = settings.space_mode;
+    // The LaTeX environments the user listed are protected before any rule runs, so that even the protections of
+    // formulae and commands find them taken.
+    if settings.input_format == Format::Latex && let Some(step) = latex_environments_step(&settings.latex_protected_envs) {
+        marked.protect(&step);
+    }
     let mut counts = Vec::new();
-    for rule in RULES.iter().filter(|r| settings.is_enabled(r.id)) {
+    for rule in RULES.iter().filter(|r| settings.is_active(r)) {
         // Some replacements only ask when the output is LaTeX (the ruble sign has no glyph in the standard fonts).
         let kind = if settings.output_format == Format::Latex && AMBIGUOUS_IN_LATEX.contains(&rule.id) {
             Kind::Ambiguous
@@ -657,8 +729,7 @@ mod tests {
     fn html_rendering_escapes_and_colours() {
         let mut m = Marked::new("<a> - b");
         m.apply(&step(" - ", " — "), ChangeClass::Punct);
-        assert_eq!(m.to_html(Format::Plain, Format::Plain, true), r#"&lt;a&gt; <span class="chg c-punct">—</span> b"#);
-        assert_eq!(m.to_html(Format::Plain, Format::Plain, false), "&lt;a&gt; — b");
+        assert_eq!(m.to_html(Format::Plain, Format::Plain), r#"&lt;a&gt; <span class="chg c-punct">—</span> b"#);
         assert_eq!(m.export(Format::Html, Format::Plain), "&lt;a&gt; &mdash; b");
         assert_eq!(visible_spaces("a\u{A0}b\u{202F}c"), "a⍽b·c");
     }
@@ -669,7 +740,7 @@ mod tests {
         assert_eq!(m.protect(&step(r#"","#, "")), 1);
         assert_eq!(m.apply(&step(r"([,])([А-Яа-я])", "${1} ${2}"), ChangeClass::Space), 1);
         assert_eq!(m.text(), "А.\",Б. и, В");
-        assert_eq!(m.to_html(Format::Plain, Format::Plain, true), r#"А.&quot;,Б. и,<span class="chg c-space"> </span>В"#);
+        assert_eq!(m.to_html(Format::Plain, Format::Plain), r#"А.&quot;,Б. и,<span class="chg c-space"> </span>В"#);
     }
 
     #[test]
@@ -681,7 +752,7 @@ mod tests {
         assert_eq!(cautious.export(Format::Plain, Format::Plain), "Сирано де Бержерак");
         assert_eq!(cautious.pending(), 1);
         assert_eq!(
-            cautious.to_html(Format::Plain, Format::Plain, false),
+            cautious.to_html(Format::Plain, Format::Plain),
             r#"<span class="amb amb-pending" data-choice="0">Сирано де</span> Бержерак"#
         );
         // A later rule cannot reach inside the undecided place.
@@ -709,17 +780,47 @@ mod tests {
         assert_eq!(m.text(), "стр. 5–10, Москва–Петербург");
         assert_eq!(m.choices()[0].variants, ["–".to_owned(), "–".to_owned()]);
         assert!(m.choices()[0].is_flag());
-        // A flag is orange and holds nothing back: the colours are on at once.
-        assert_eq!((m.pending(), m.pending_flags()), (0, 1));
-        assert!(m.to_html(Format::Plain, Format::Plain, true).contains(r#"<span class="amb amb-flag" data-choice="0">–</span>"#));
+        // A flag is an undecided place like any other: red, and counted among the pending ones.
+        assert_eq!(m.pending(), 1);
+        assert!(m.to_html(Format::Plain, Format::Plain).contains(r#"<span class="amb amb-pending" data-choice="0">–</span>"#));
         m.resolve_all(1);
-        assert_eq!(m.pending_flags(), 0);
+        assert_eq!(m.pending(), 0);
+        // Acknowledged, it changed nothing and nothing changed it before: no colour at all.
+        assert!(m.to_html(Format::Plain, Format::Plain).contains(r#"<span class="amb" data-choice="0">–</span>"#));
         assert_eq!(m.export(Format::Plain, Format::Plain), "стр. 5–10, Москва–Петербург");
         // An empty replacement from a deciding function is a veto.
         let marks = rule_by_id("repeated_marks").unwrap();
         let mut m = Marked::new("Что?! Ура!!! Да??");
         assert_eq!(m.flag(&marks.steps[0], marks), 1);
         assert_eq!(m.choices()[0].variants[0], "??");
+    }
+
+    #[test]
+    fn red_comes_first_and_the_earlier_colour_after_the_decision() {
+        // The dash rule changes «-» into «–» (punctuation), and a flag then lands on that very dash.
+        let rule = rule_by_id("odd_dashes").unwrap();
+        let mut m = Marked::new("а - б, в");
+        m.apply(&step(" - ", " – "), ChangeClass::Punct);
+        m.apply(&step(", ", ",\u{A0}"), ChangeClass::Space);
+        assert_eq!(m.flag(&rule.steps[0], rule), 1);
+        assert_eq!(m.choices()[0].base, ChangeClass::Punct);
+        // One pass: the certain change is coloured at once, beside the red undecided place.
+        let html = m.to_html(Format::Plain, Format::Plain);
+        assert!(html.contains(r#"<span class="amb amb-pending" data-choice="0">–</span>"#), "{html}");
+        assert!(html.contains(r#"<span class="chg c-space">"#), "{html}");
+        // Once kept, the place loses its red and takes the colour of the dash rule.
+        m.choose(0, 0);
+        assert!(m.to_html(Format::Plain, Format::Plain).contains(r#"<span class="amb chg c-punct" data-choice="0">–</span>"#));
+
+        // A proposal over an earlier change behaves alike: the capital «Ш», put by a rule of class «прочее», lies
+        // inside the place «Шлю де» once the place is widened to whole words.
+        let de = rule_by_id("hyphen_de").unwrap();
+        let mut p = Marked::new("шлю де поклон");
+        p.apply(&step("ш", "Ш"), ChangeClass::Other);
+        assert_eq!(p.propose(&de.steps[0], de, false), 1);
+        assert_eq!(p.choices()[0].base, ChangeClass::Other);
+        p.choose(0, 0);
+        assert!(p.to_html(Format::Plain, Format::Plain).contains(r#"<span class="amb chg c-other" data-choice="0">Шлю де</span>"#));
     }
 
     #[test]
@@ -761,7 +862,7 @@ mod tests {
         let plain = outcome.marked.export(Format::Plain, Format::Html);
         assert_eq!(plain, "Один\u{A0}— два\nТри\nчетыре <пять> & шесть\na < b\nконец жирно");
         // The output pane shows the same text, escaped for HTML and without any tags of the source.
-        let shown = outcome.marked.to_html(Format::Plain, Format::Html, true);
+        let shown = outcome.marked.to_html(Format::Plain, Format::Html);
         assert!(!shown.contains("&lt;p") && !shown.contains("script") && shown.contains("&lt;пять&gt;"));
     }
 
@@ -819,6 +920,94 @@ mod tests {
         assert_eq!(m.apply(&step(r"([,;!?])([А-ЯЁа-яё])", "${1} ${2}"), ChangeClass::Space), 0);
     }
 
+    /// A replacement that wraps the original keeps the original's marks inside and colours only the wrapping.
+    #[test]
+    fn a_wrapping_replacement_keeps_the_marks_inside() {
+        let mut m = Marked::new("стр. 55-67");
+        m.apply(&step(r"(\d)-(\d)", "${1}–${2}"), ChangeClass::Dash);
+        m.apply(&step(r"(\d+–\d+)", "\u{E009}${1}\u{E00A}"), ChangeClass::Space);
+        assert_eq!(
+            m.runs(),
+            vec![
+                (UNTOUCHED, "стр. "),
+                (class(ChangeClass::Space), "\u{E009}"),
+                (UNTOUCHED, "55"),
+                (class(ChangeClass::Dash), "–"),
+                (UNTOUCHED, "67"),
+                (class(ChangeClass::Space), "\u{E00A}"),
+            ]
+        );
+        // A lone space found inside the replacement is no wrap: the whole new part takes the class.
+        let mut s = Marked::new("а б");
+        s.apply(&step(r"а б", "а\u{A0}— б"), ChangeClass::Dash);
+        assert_eq!(s.runs(), vec![(UNTOUCHED, "а"), (class(ChangeClass::Dash), "\u{A0}—"), (UNTOUCHED, " б")]);
+    }
+
+    /// The guard of the space modes looks only at the changed middle and through semantic markers.
+    #[test]
+    fn space_violations_are_judged_by_the_changed_part() {
+        use SpaceMode::*;
+        assert!(!space_violation(Clean, "а  б", "а б"));
+        assert!(space_violation(KeepAll, "а  б", "а б"));
+        assert!(space_violation(KeepAll, "не знаю", "не\u{A0}знаю"));
+        assert!(!space_violation(KeepAll, "а - б", "а — б"));
+        assert!(!space_violation(KeepAll, "Москва\u{A0}— столица", "Москва\u{E000}столица"));
+        assert!(space_violation(KeepSpecial, "а\u{A0}б", "а б"));
+        assert!(space_violation(KeepSpecial, "5\u{202F}000", "5\u{A0}000"));
+        assert!(!space_violation(KeepSpecial, "не знаю", "не\u{A0}знаю"));
+        assert!(!space_violation(KeepSpecial, "а  б", "а б"));
+        assert!(!space_violation(KeepSpecial, "Москва\u{A0}— столица", "Москва\u{E000}столица"));
+    }
+
+    /// The three space modes on a whole text: clean everything, keep the special spaces, keep every space.
+    #[test]
+    fn space_modes_shape_the_whole_run() {
+        let text = "Он  пришёл\u{202F}вчера в 5 часов. А\u{A0}он - нет";
+        let run = |mode: SpaceMode| {
+            // The reset of special spaces is in no preset: it is ticked here to show what each mode does with it.
+            let mut settings = Settings::default();
+            settings.set_enabled("reset_special_spaces", true);
+            settings.space_mode = mode;
+            typograph(text, &settings).marked.export(Format::Plain, Format::Plain)
+        };
+        let whitespace = |s: &str| s.chars().filter(|c| c.is_whitespace()).collect::<String>();
+        // Clean: the double space is merged and the narrow no-break space reset.
+        let clean = run(SpaceMode::Clean);
+        assert!(clean.contains("пришёл вчера") && !clean.contains("  "), "{clean:?}");
+        assert!(clean.ends_with("он\u{A0}— нет"), "{clean:?}");
+        // KeepSpecial: the reset is switched off and ordinary spaces are cleaned, so the narrow space stays; the dash
+        // still gets its no-break space.
+        let special = run(SpaceMode::KeepSpecial);
+        assert!(special.contains("пришёл\u{202F}вчера") && !special.contains("  "), "{special:?}");
+        assert!(special.ends_with("он\u{A0}— нет"), "{special:?}");
+        // KeepAll: not one whitespace character is added, removed, or changed; the hyphen still becomes a dash.
+        let all = run(SpaceMode::KeepAll);
+        assert_eq!(whitespace(&all), whitespace(text), "{all}");
+        assert!(all.ends_with("он — нет"), "{all:?}");
+    }
+
+    /// «Сохранять табуляцию»: with the rule on, tabs survive the trimming and merging of spaces.
+    #[test]
+    fn tabs_are_kept_on_request() {
+        let mut settings = Settings::default();
+        assert_eq!(typograph("один\tдва  три", &settings).marked.text(), "один два три");
+        settings.set_enabled("keep_tabs", true);
+        assert_eq!(typograph("один\tдва  три", &settings).marked.text(), "один\tдва три");
+    }
+
+    /// The no-break ranges and the hard hyphen: invisible in plain text, `\\mbox` and `"~` in LaTeX, `<nobr>` in HTML.
+    #[test]
+    fn nobr_markers_export_per_format() {
+        let mut settings = Settings::default();
+        let text = "Стр. 55–67, 3-й раз";
+        let latex = |s: &Settings| typograph(text, s).marked.export(Format::Latex, Format::Plain);
+        settings.output_format = Format::Latex;
+        assert_eq!(latex(&settings), "Стр.~\\mbox{55--67}, 3\"~й раз");
+        let out = typograph(text, &settings).marked;
+        assert_eq!(out.export(Format::Plain, Format::Plain), "Стр.\u{A0}55–67, 3-й раз");
+        assert_eq!(out.export(Format::Html, Format::Plain), "Стр.&nbsp;<nobr>55&ndash;67</nobr>, <nobr>3-й</nobr> раз");
+    }
+
     #[test]
     fn latex_formulae_and_verbatim_text_survive_untouched() {
         // Dashes, quotes, and spaces inside formulae and verbatim text stay exactly as in the source, while the text
@@ -834,7 +1023,7 @@ mod tests {
         assert_eq!(
             out,
             "Он \"--- врач, $a - b = 3 x 4$, \\[x  -  y\\], \\verb|a - \"b\"| и~\\verb+ - + \
-             \\begin{verbatim}\n5 - 9 \"q\"\n\\end{verbatim} % цена $5 - 6\n5--9 <<ок>>"
+             \\begin{verbatim}\n5 - 9 \"q\"\n\\end{verbatim} % цена $5 - 6\n\\mbox{5--9} <<ок>>"
         );
     }
 
@@ -864,7 +1053,7 @@ mod tests {
         marked.preamble = Preamble::Add;
         let full = marked.export(Format::Latex, Format::Latex);
         assert!(full.contains("\\maketitle") && full.ends_with("\\end{document}\n") && !full.contains("geometry}\n\\begin{document}\nОн"));
-        assert!(marked.to_html(Format::Latex, Format::Latex, true).contains("\\maketitle"));
+        assert!(marked.to_html(Format::Latex, Format::Latex).contains("\\maketitle"));
     }
 
     #[test]
@@ -896,6 +1085,22 @@ mod tests {
     }
 
     #[test]
+    fn tex_quotes_survive_the_apostrophe_and_become_russian_quotes() {
+        // The bug found against ChkTeX (warnings 32–34): `apostrophe` took the first `'` of `''` for an apostrophe.
+        let mut settings = Settings { input_format: Format::Latex, output_format: Format::Latex, ..Settings::default() };
+        settings.sync_auto_rules();
+        // Preset 0 converts only: the quotes come back exactly as they were.
+        settings.apply_preset("convert");
+        let text = "Это ``пример'' и it's.";
+        assert_eq!(typograph(text, &settings).marked.export(Format::Latex, Format::Latex), text);
+        // From preset 2 on, the English pair becomes Russian quotes and the real apostrophe still gets its «’».
+        settings.apply_preset("punct");
+        let out = typograph(text, &settings).marked;
+        assert_eq!(out.export(Format::Latex, Format::Latex), "Это <<пример>> и~it’s.");
+        assert_eq!(out.export(Format::Plain, Format::Latex), "Это «пример» и\u{A0}it’s.");
+    }
+
+    #[test]
     fn ruble_sign_is_replaced_but_only_offered_in_latex_output() {
         let mut settings = Settings::default();
         settings.set_enabled("ruble_sign", true);
@@ -906,11 +1111,12 @@ mod tests {
         let latex = typograph("5 руб. и 3\u{A0}₽", &settings);
         assert_eq!(latex.marked.export(Format::Latex, Format::Plain), "5~руб. и~3~₽");
         assert_eq!(latex.marked.choices()[0].variants, ["руб.".to_owned(), "₽".to_owned()]);
-        assert_eq!((latex.marked.pending(), latex.marked.pending_flags()), (1, 1), "a choice and a flag on «₽»");
+        assert_eq!(latex.marked.pending(), 2, "a choice and a flag on «₽»");
+        assert!(latex.marked.choices()[1].is_flag());
     }
 
     #[test]
-    fn choosing_settles_places_and_switches_on_the_colours() {
+    fn choosing_settles_places_and_gives_them_their_colour() {
         let rule = rule_by_id("hyphen_de").unwrap();
         let mut m = Marked::new("он де ушёл, она де пришла");
         assert_eq!(m.propose(&rule.steps[0], rule, false), 2);
@@ -921,8 +1127,8 @@ mod tests {
         m.resolve_all(0);
         assert_eq!(m.pending(), 0);
         assert!(m.choices()[1].resolved && m.choices()[1].chosen == 0);
-        let html = m.to_html(Format::Plain, Format::Plain, true);
-        assert!(html.contains(r#"<span class="amb chg c-other" data-choice="0">он-де</span>"#), "{html}");
+        let html = m.to_html(Format::Plain, Format::Plain);
+        assert!(html.contains(r#"<span class="amb chg c-dash" data-choice="0">он-де</span>"#), "{html}");
         assert!(html.contains(r#"<span class="amb" data-choice="1">она де</span>"#), "{html}");
     }
 
@@ -933,7 +1139,8 @@ mod tests {
         let out = typograph("Он - врач\r\nи \"друг\"", &settings);
         assert_eq!(out.marked.text(), "Он\u{A0}— врач\nи\u{A0}«друг»");
         assert!(out.total(ChangeClass::Space) >= 2);
-        assert_eq!(out.total(ChangeClass::Punct), 3);
+        // The dash counts as a dash, the two quotes as punctuation, and no word was changed.
+        assert_eq!((out.total(ChangeClass::Dash), out.total(ChangeClass::Punct), out.total(ChangeClass::Word)), (1, 2, 0));
         assert!(out.counts.iter().any(|c| c.id == "quotes" && c.n == 2));
     }
 
@@ -963,7 +1170,7 @@ mod tests {
         let out = typograph(input, &settings);
         assert_eq!(
             out.marked.export(Format::Latex, Format::Plain),
-            r#""--* Это 1-й раз, "--- сказал А.\,С.\,Пушкин\ldotst{} Северо"=западный ветер, закон Бойля"--~Мариотта\ldotsq{} Кто"=то\ldotse{}"#
+            r#""--* Это 1"~й раз, "--- сказал А.\,С.\,Пушкин\ldotst{} Северо"=западный ветер, закон Бойля"--~Мариотта\ldotsq{} Кто"=то\ldotse{}"#
         );
         // The same result in plain text looks exactly as without the LaTeX group.
         assert!(out.marked.export(Format::Plain, Format::Plain).starts_with("—\u{A0}Это 1-й раз,\u{A0}— сказал"));

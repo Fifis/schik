@@ -8,11 +8,10 @@ use crate::{
     engine::{self, Marked, html_escape, visible_spaces},
     formats::Format,
     rules::{ChangeClass, GROUPS, Kind, PRESETS, RULES},
-    settings::Settings,
+    settings::{Settings, SpaceMode},
 };
 use std::{
     cell::RefCell,
-    collections::BTreeMap,
     fmt::Write as _,
     hash::{DefaultHasher, Hash, Hasher},
 };
@@ -46,8 +45,7 @@ struct State {
     settings: Settings,
     last: Option<LastRun>,
     last_plain: String,
-    texts_processed: u64,
-    rule_totals: BTreeMap<&'static str, usize>,
+    stats: crate::stats::SessionStats,
 }
 
 thread_local! {
@@ -120,6 +118,12 @@ fn read_settings_from_dom(settings: &mut Settings) {
     if let Some(select) = by_id("latex-preamble").dyn_ref::<HtmlSelectElement>() {
         settings.latex_preamble = select.value().parse().unwrap_or_default();
     }
+    // The space mode: the checked radio button at the top of the «Пробелы» group.
+    let mode = select_all("input[name='space-mode']:checked").first().and_then(|el| el.dyn_ref::<HtmlInputElement>().map(HtmlInputElement::value));
+    settings.space_mode = mode.as_deref().and_then(SpaceMode::parse).unwrap_or_default();
+    if let Some(input) = by_id("latex-envs").dyn_ref::<HtmlInputElement>() {
+        settings.latex_protected_envs = input.value();
+    }
     for el in select_all("input[data-rule]") {
         if let (Some(input), Some(id)) = (el.dyn_ref::<HtmlInputElement>(), el.get_attribute("data-rule")) {
             settings.set_enabled(&id, input.checked());
@@ -146,7 +150,29 @@ fn write_settings_to_dom(settings: &Settings) {
             input.set_checked(settings.is_enabled(&id));
         }
     }
+    for el in select_all("input[name='space-mode']") {
+        if let Some(input) = el.dyn_ref::<HtmlInputElement>() {
+            input.set_checked(input.value() == settings.space_mode.as_str());
+        }
+    }
+    if let Some(input) = by_id("latex-envs").dyn_ref::<HtmlInputElement>() {
+        input.set_value(&settings.latex_protected_envs);
+    }
+    grey_out_rules(settings.space_mode);
     highlight_preset(settings.preset.as_deref());
+}
+
+/// Grey out the checkboxes of the rules the space mode switches off. Their ticks stay, so that returning to
+/// «Удалить лишние пробелы» restores everything as it was.
+fn grey_out_rules(mode: SpaceMode) {
+    for el in select_all("input[data-rule]") {
+        let (Some(input), Some(id)) = (el.dyn_ref::<HtmlInputElement>(), el.get_attribute("data-rule")) else { continue };
+        let off = crate::rules::rule_by_id(&id).is_some_and(|rule| mode.disables(rule));
+        input.set_disabled(off);
+        if let Some(label) = el.parent_element() {
+            let _ = label.class_list().toggle_with_force("off", off);
+        }
+    }
 }
 
 fn highlight_preset(active: Option<&str>) {
@@ -157,12 +183,20 @@ fn highlight_preset(active: Option<&str>) {
 }
 
 /// Generate the grouped checkbox list from the rule registry; the small numbers show which presets include a rule,
-/// a question mark flags an ambiguous rule, an exclamation mark a checking rule, and a padlock a rule switched by the
-/// input format.
+/// a question mark a rule whose places the user decides (an ambiguous replacement or a place to check: both are
+/// shown in red alike), and a padlock a protecting rule.
 fn build_rule_list(settings: &Settings) {
     let mut html = String::new();
     for group in GROUPS {
         let _ = write!(html, "<fieldset><legend>{}</legend>", html_escape(group));
+        // The space mode opens the «Пробелы» group: three mutually exclusive radio buttons on one line.
+        if group == GROUPS[0] {
+            html.push_str(r#"<div class="space-mode" role="radiogroup">"#);
+            for mode in SpaceMode::ALL {
+                let _ = write!(html, r#"<label><input type="radio" name="space-mode" value="{}"> {}</label>"#, mode.as_str(), mode.label());
+            }
+            html.push_str("</div>");
+        }
         for rule in RULES.iter().filter(|r| r.group == group) {
             let badges: Vec<String> = settings
                 .rule(rule.id)
@@ -171,8 +205,7 @@ fn build_rule_list(settings: &Settings) {
                 .flatten()
                 .chain(match rule.kind {
                     Kind::Replace => None,
-                    Kind::Ambiguous => Some("?".to_owned()),
-                    Kind::Flag => Some("!".to_owned()),
+                    Kind::Ambiguous | Kind::Flag => Some("?".to_owned()),
                     Kind::Protect | Kind::ProtectWord => Some("🔒".to_owned()),
                 })
                 .collect();
@@ -227,10 +260,8 @@ fn process_clicked() {
         }
 
         // Update the session statistics.
-        st.texts_processed += 1;
-        for count in &outcome.counts {
-            *st.rule_totals.entry(count.id).or_default() += count.n;
-        }
+        let preset = st.settings.preset.clone();
+        st.stats.record(&input, &outcome, preset.as_deref());
 
         // Report: certain changes by class, the ambiguous places, the rules that fired, then the session.
         let total: usize = outcome.counts.iter().filter(|c| c.kind == Kind::Replace).map(|c| c.n).sum();
@@ -241,11 +272,11 @@ fn process_clicked() {
         fired.sort_by(|a, b| b.n.cmp(&a.n));
         let fired: Vec<String> = fired.iter().map(|c| format!("{} ×{}", c.title, c.n)).collect();
         let report = format!(
-            "<div>Замен: <b>{total}</b> ({}). Неоднозначных мест: <b>{ambiguous}</b>. Символов: {}. Время: {elapsed:.1} мс.</div><div>{}</div><div>За сессию обработано текстов: {}.</div>",
+            "<div>Замен: <b>{total}</b> ({}). Неоднозначных мест: <b>{ambiguous}</b>. Символов: {}. Время: {elapsed:.1} мс.</div><div>{}</div><div>{}</div>",
             by_class.join(", "),
             input.chars().count(),
             html_escape(&fired.join("; ")),
-            st.texts_processed,
+            html_escape(&st.stats.summary()),
         );
         by_id("report").set_inner_html(&report);
         for warning in &outcome.warnings {
@@ -263,27 +294,26 @@ fn process_clicked() {
 
 /// Draw the last result in the output pane in the currently selected output format.
 ///
-/// Phase 1: while choices remain undecided, only they are highlighted (in red). Phase 2: once all are decided, the
-/// full three-colour highlighting of all changes appears. Flags (places to check) are orange in both phases. The scroll position is kept, so that deciding
-/// a place far down the text does not throw the reader back to the top.
+/// Everything is highlighted in one pass: certain changes in the five colours of their categories, undecided places in
+/// red; a decided place takes its proper colour (see `Marked::to_html`). The scroll position is kept, so that
+/// deciding a place far down the text does not throw the reader back to the top.
 fn render_output(st: &mut State) {
     let Some(last) = &st.last else { return };
     let to = read_format("output-format");
     let pending = last.marked.pending();
     let output = by_id("output");
     let scroll = output.scroll_top();
-    output.set_inner_html(&last.marked.to_html(to, last.input_format, pending == 0));
+    output.set_inner_html(&last.marked.to_html(to, last.input_format));
     output.set_scroll_top(scroll);
     st.last_plain = last.marked.export(to, last.input_format);
 
-    // The ambiguity toolbar is visible only when there are choices or flags at all; it counts both separately.
+    // The ambiguity toolbar is visible only when there are undecided places at all; it counts them, flags included.
     let tools = by_id("amb-tools");
     if last.marked.choices().is_empty() {
         let _ = tools.set_attribute("hidden", "");
     } else {
         let _ = tools.remove_attribute("hidden");
         by_id("amb-count").set_text_content(Some(&pending.to_string()));
-        by_id("amb-flags").set_text_content(Some(&last.marked.pending_flags().to_string()));
     }
 }
 
@@ -310,10 +340,11 @@ fn open_choice_menu(span: &Element) {
             other => other,
         };
         let mut html = format!(r#"<div class="choice-title">{}</div>"#, html_escape(choice.title));
-        // A flag has two identical variants: there is nothing to choose, only to acknowledge.
-        // An ambiguous place offers its original and every replacement (several for a homograph's stresses).
+        // A flag has two identical variants: there is nothing to replace, only to keep (the title says what to look
+        // at; a correction, if one is needed, is made in the source). Any other place offers its original and every
+        // replacement (several for a homograph's stresses).
         let options: Vec<(usize, &str)> = if choice.is_flag() {
-            vec![(0, "Проверено:")]
+            vec![(0, "Оставить")]
         } else {
             std::iter::once((0, "Оставить")).chain((1..choice.variants.len()).map(|i| (i, "Заменить на"))).collect()
         };
@@ -354,7 +385,7 @@ fn decide(variant: usize, all: bool) {
             (false, None) => return,
         }
         if before > 0 && last.marked.pending() == 0 {
-            log("Все неоднозначные места разобраны: включена полная подсветка изменений.");
+            log("Все неоднозначные места разобраны.");
         }
         render_output(st);
     });
@@ -585,9 +616,11 @@ pub fn start() {
             log(&format!("Выбрана предустановка «{preset}»."));
         });
     }
+    // A checkbox or the space mode changed: the preset highlight follows, and the space mode greys out its rules.
     on(&by_id("rules"), "change", |_| {
         STATE.with_borrow_mut(|st| {
             read_settings_from_dom(&mut st.settings);
+            grey_out_rules(st.settings.space_mode);
             highlight_preset(st.settings.preset.as_deref());
         });
     });
