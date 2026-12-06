@@ -680,15 +680,16 @@ fn build_rules() -> Vec<Rule> {
         },
         Rule {
             id: "hyphen_taki", group: G_SYMBOLS, title: "«-таки»: «всё-таки», «опять-таки», но «он таки пришёл»",
-            hint: "поставить дефис перед «таки» после наречий и частиц: «всё таки» → «всё-таки», но «он таки пришёл» \
-                без дефиса.",
+            hint: "поставить дефис перед «таки» после наречий и частиц: «всё таки», «все таки» → «всё-таки», \
+                «все-таки», но «он таки пришёл» без дефиса.",
             class: Dash, presets: FROM_PROOF,
             // The particle takes a hyphen after adverbs, particles, and verbs («добился-таки»), but is written apart
             // after pronouns and nouns («он таки пришёл»). Verbs cannot be recognised by a regex, so the hyphen is
-            // only added after the adverbs that form fixed compounds with «-таки».
+            // only added after the adverbs that form fixed compounds with «-таки», «всё» included in its spelling
+            // without «ё» («все таки» is almost always «всё-таки» typed without the dots).
             kind: Kind::Replace,
             steps: vec![
-                tpl(r"(?i)\b(всё|так|опять|довольно|прямо|вновь|снова|наконец)[ \t]+(таки)\b", "${1}-${2}"),
+                tpl(r"(?i)\b(всё|все|так|опять|довольно|прямо|вновь|снова|наконец)[ \t]+(таки)\b", "${1}-${2}"),
                 // A personal pronoun in any case (я, меня, мне, мной, мною, ты, тебя, тебе, тобой, он, его, него, ему,
                 // нему, им, ним, нём, она, её, неё, ей, ней, ею, нею, оно, мы, нас, нам, нами, вы, вас, вам, вами,
                 // они, их, них, ими, ними), a hyphen with optional spaces, and «таки»: the hyphen goes.
@@ -721,6 +722,38 @@ fn build_rules() -> Vec<Rule> {
             steps: vec![tpl(r"([а-яё])[–‒—−]([а-яё])", "${1}-${2}")],
         },
         Rule {
+            id: "month_range", group: G_SYMBOLS, title: "Диапазон месяцев: «апреле-мае» → «апреле—мае»", class: Dash,
+            hint: "поставить тире без пробелов между названиями месяцев: «в апреле-мае» → «в апреле—мае», \
+                «ноября - декабря» → «ноября—декабря».",
+            presets: FROM_PUNCT,
+            // (?i)\b(MONTHS)                  a month in any case form (see `MONTHS`) as a whole word, any letter case;
+            // [ \t\u{A0}]*[-–—‒][ \t\u{A0}]*  a hyphen or any dash, with or without spaces around it;
+            // (MONTHS)\b                      another month.
+            // The limits of a period are joined by an em dash without spaces, as in «Москва—Пекин». The rule runs
+            // before `hyphen_to_dash`, which would otherwise turn «апрель - май» into a spaced dash.
+            kind: Kind::Replace,
+            steps: vec![tpl(&format!(r"(?i)\b({MONTHS})[ \t\u{{A0}}]*[-–—‒][ \t\u{{A0}}]*({MONTHS})\b"), "${1}—${2}")],
+        },
+        Rule {
+            id: "gost", group: G_SYMBOLS,
+            title: "ГОСТ: «Гост 5773-90» → «ГОСТ\u{A0}5773-90», неразрывно, с дефисом, а не тире",
+            hint: "писать «ГОСТ» прописными и привязывать к номеру, не превращая дефис номера в тире: «Гост 5773-90» → \
+                «ГОСТ~5773-90», «гост р 52289-2004» → «ГОСТ~Р~52289-2004».",
+            class: Other, presets: FROM_PUNCT,
+            // \b(?i:гост)\b[ \t\u{A0}]*        the word «ГОСТ» in any letter case and the spaces after it;
+            // ((?i:р)[ \t\u{A0}]+)?            an optional «Р» (a national standard), group 1;
+            // ((?:ISO|ИСО|IEC|МЭК|EN)(?:/(?:IEC|МЭК))?[ \t\u{A0}]+)?   an optional international prefix, group 2;
+            // (\d+(?:\.\d+)*)                  the number, possibly dotted: «5773», «7.1», «2.105», group 3;
+            // (?:[ \t]*[-–—‒‑][ \t]*(\d{2,4}))?\b   an optional year after a hyphen or any dash, group 4.
+            // See `gost_fix`: the parts are tied by no-break spaces, and the year follows a non-breaking hyphen
+            // (U+2011), which no range rule takes for a dash and which LaTeX gets as `"~`.
+            kind: Kind::Replace,
+            steps: vec![func(
+                r"\b(?i:гост)\b[ \t\u{A0}]*((?i:р)[ \t\u{A0}]+)?((?:ISO|ИСО|IEC|МЭК|EN)(?:/(?:IEC|МЭК))?[ \t\u{A0}]+)?(\d+(?:\.\d+)*)(?:[ \t]*[-–—‒‑][ \t]*(\d{2,4}))?\b",
+                gost_fix,
+            )],
+        },
+        Rule {
             id: "phone_numbers", group: G_SYMBOLS, title: "Телефоны: «+7 (495) 123-45-67», «+380 44 123-45-67», «8 029 123-45-67»",
             hint: "сделать номер телефона неразрывным, чтобы он не переносился: «+7 (495) 123-45-67».",
             class: Other, presets: FROM_PUNCT,
@@ -742,6 +775,24 @@ fn build_rules() -> Vec<Rule> {
             ],
         },
         Rule {
+            id: "minus_in_formula", group: G_SYMBOLS,
+            title: "Минус в выражении со знаком «=»: «5 - 3 = 2» → «5 − 3 = 2»",
+            hint: "поставить знак минуса между числами, если рядом стоит знак равенства: «5 - 3 = 2» → «5 − 3 = 2», \
+                «x = 10-4» → «x = 10−4»; без «=» остаётся тире диапазона: «5-10» → «5–10».",
+            class: Dash, presets: FROM_PUNCT,
+            // (=[ \t\u{A0}]*)?   an optional equals sign before the expression, group 1;
+            // (\d+(?:[.,]\d+)?(?:[ \t\u{A0}]*[-–—‒−+×*/:·][ \t\u{A0}]*\d+(?:[.,]\d+)?)+)   group 2: two or more numbers
+            //                    (each with an optional fraction) joined by arithmetic signs or dashes;
+            // ([ \t\u{A0}]*=)?   an optional equals sign after it, group 3.
+            // Only an expression standing next to «=» is taken for arithmetic (see `minus_fix`); elsewhere «5-10» and
+            // «5 - 10» stay ranges for `number_range` and `hyphen_to_dash`, which run later and never touch «−».
+            kind: Kind::Replace,
+            steps: vec![func(
+                r"(=[ \t\u{A0}]*)?(\d+(?:[.,]\d+)?(?:[ \t\u{A0}]*[-–—‒−+×*/:·][ \t\u{A0}]*\d+(?:[.,]\d+)?)+)([ \t\u{A0}]*=)?",
+                minus_fix,
+            )],
+        },
+        Rule {
             id: "year_range", group: G_SYMBOLS, title: "Диапазон лет «1991–1999» через короткое тире", class: Dash,
             hint: "поставить короткое тире в диапазоне лет: «1991-1999» → «1991–1999».",
             presets: FROM_PUNCT,
@@ -754,11 +805,12 @@ fn build_rules() -> Vec<Rule> {
             hint: "поставить короткое тире в диапазоне римских чисел: «XIX-XX вв.» → «XIX–XX~вв.».",
             presets: FROM_PUNCT,
             // Two Roman numerals (Latin I, V, X, L, C as whole words) joined by a hyphen or any dash with optional
-            // spaces, followed by «в.», «вв.», «век…», or «столет…» (captured as group 3 together with its spaces).
-            // The trailing word is required: without it «C - D» or «I - V» in an English text would be caught too.
+            // spaces, followed by «в.», «вв.», «вв» without its dot, «век…», or «столет…» (captured as group 3 with
+            // its spaces), or by a glued «в» («XX-XXIв»), which cannot be the preposition. The trailing word is
+            // required: without it «C - D» or «I - V» in an English text would be caught too.
             kind: Kind::Replace,
             steps: vec![tpl(
-                r"\b([IVXLC]+)[ \t]*[-–—][ \t]*([IVXLC]+)([ \t\u{A0}]*(?:вв?\.|век|столет))",
+                r"\b([IVXLC]+)[ \t]*[-–—][ \t]*([IVXLC]+)([ \t\u{A0}]*(?:вв?\.|вв\b|век|столет)|в\b)",
                 "${1}–${2}${3}",
             )],
         },
@@ -1210,6 +1262,96 @@ fn build_rules() -> Vec<Rule> {
             ],
         },
         Rule {
+            id: "year_century_abbreviations", group: G_PROOF,
+            title: "Сокращения лет и веков: «1999-2001г.г.» → «1999–2001\u{A0}гг.», «VIвв» → «VI\u{A0}вв.»",
+            hint: "исправить сокращения годов и веков: «г.г.» → «гг.», «XIXв» → «XIX~в.», «V-VIвв» → «V–VI~вв.»; \
+                у диапазона — множественное число: «2019–2021 г.» → «2019–2021~гг.».",
+            class: Punct, presets: FROM_PUNCT,
+            // Runs after `year_range` and `roman_range`, which have already put the en dashes into the ranges.
+            kind: Kind::Replace,
+            steps: vec![
+                // A number and a glued «г.г.» → «гг.»; a Roman numeral and «в.в.» → «вв.». Only the glued pair: in
+                // «в 1991 г. г. Ленинград» the second «г.» is a city.
+                tpl(r"(\d)[ \t\u{A0}]*г\.г\.", "${1}\u{A0}гг."),
+                tpl(r"([IVXLC])[ \t\u{A0}]*в\.в\.", "${1}\u{A0}вв."),
+                // A Roman numeral glued to «в» or «вв», with or without the dot: «XIXв.», «VIвв» → «XIX в.», «VI вв.».
+                // Glued to a numeral, the letter cannot be the preposition «в».
+                tpl(r"\b([IVXLC]+)(вв?)\b\.?", "${1}\u{A0}${2}."),
+                // A Roman numeral, spaces, and «вв» without its dot: «XIV вв до» → «XIV вв. до». A single spaced «в»
+                // may be the preposition («глава V в книге») and is left alone.
+                tpl(r"\b([IVXLC]+)[ \t\u{A0}]+вв\b\.?", "${1}\u{A0}вв."),
+                // A range takes the plural: «XIX–XX в.» → «XIX–XX вв.», «2019–2021 г.» → «2019–2021 гг.».
+                tpl(r"\b([IVXLC]+–[IVXLC]+)[ \t\u{A0}]*в\.", "${1}\u{A0}вв."),
+                tpl(r"\b(\d{3,4}–\d{3,4})[ \t\u{A0}]*г\.", "${1}\u{A0}гг."),
+            ],
+        },
+        Rule {
+            id: "era_abbreviation", group: G_PROOF, title: "«н.э», «нэ.», «до нэ» после года или века → «н.\u{202F}э.»",
+            hint: "исправить сокращение «нашей эры» после года или века: «5 г нэ» → «5~г.~н.\\,э.», «IX в до н.э» → \
+                «IX~в. до~н.\\,э.».",
+            class: Punct, presets: FROM_PUNCT,
+            // (\d+(?:-[а-яё]{1,3})?|\b[IVXLC]+)   a year (with an ordinal ending: «5-м») or a Roman century, group 1;
+            // [ \t\u{A0}]*                           spaces;
+            // (?:(гг?|вв?)\.?[ \t\u{A0}]*)?          an optional «г», «гг», «в», «вв» with or without its dot, group 2;
+            // (до[ \t\u{A0}]+)?                       an optional «до», group 3;
+            // н\.?[ \t\u{A0}\u{202F}]*э\b\.?         «н. э.» written in any way: «н.э», «нэ», «н. э», «нэ.».
+            // The number in front keeps any other «нэ» out. See `era_fix` for the spaces of the result.
+            kind: Kind::Replace,
+            steps: vec![func(
+                r"(\d+(?:-[а-яё]{1,3})?|\b[IVXLC]+)[ \t\u{A0}]*(?:(гг?|вв?)\.?[ \t\u{A0}]*)?(до[ \t\u{A0}]+)?н\.?[ \t\u{A0}\u{202F}]*э\b\.?",
+                era_fix,
+            )],
+        },
+        Rule {
+            id: "money_abbreviations", group: G_PROOF,
+            title: "Денежные сокращения: «тыс.долл.», «млн.евро», «уе» → «тыс.\u{A0}долл.», «млн\u{A0}евро», \
+                «у.\u{202F}е.»",
+            hint: "исправить денежные сокращения: «45тыс.долл.» → «45тыс.~долл.», «млн.евро» → «млн~евро», \
+                «3,65уе» → «3,65~у.\\,е.».",
+            class: Punct, presets: FROM_PUNCT,
+            kind: Kind::Replace,
+            steps: vec![
+                // (^|[^\p{L}])   no letter before the multiplier (put back). Not `\b`: in «45тыс.» a digit and a letter
+                //                are both word characters, so there is no boundary between them.
+                // «тыс» (its dot optional) glued or spaced to a currency word: «тыс.долл.» → «тыс. долл.», tied.
+                tpl(
+                    r"(^|[^\p{L}])([Тт]ыс)\.?[ \t\u{A0}]*(долл|руб|евро|грн|фунт|франк|юан|иен|у\.|уе\b)",
+                    "${1}${2}.\u{A0}${3}",
+                ),
+                // «млн», «млрд», «трлн» take no dot before a currency word: «млн.евро» → «млн евро», tied.
+                tpl(
+                    r"(^|[^\p{L}])((?i:млн|млрд|трлн))\.?[ \t\u{A0}]*(долл|руб|евро|грн|фунт|франк|юан|иен|у\.|уе\b)",
+                    "${1}${2}\u{A0}${3}",
+                ),
+                // (\d|[Тт]ыс\.|млн|млрд|трлн)   a number or a multiplier, group 1;
+                // [ \t\u{A0}]*(?:у\.?[ \t\u{A0}\u{202F}]*е\b\.?|уе\b\.?)   «у. е.» (условные единицы) in any spelling:
+                // «у.е», «у. е.», «уе». The `\b` after «е» keeps out «уехал» and «у её».
+                tpl(
+                    r"(\d|[Тт]ыс\.|млн|млрд|трлн)[ \t\u{A0}]*(?:у\.?[ \t\u{A0}\u{202F}]*е\b\.?|уе\b\.?)",
+                    "${1}\u{A0}у.\u{202F}е.",
+                ),
+            ],
+        },
+        Rule {
+            id: "etc_abbreviations", group: G_PROOF,
+            title: "«и тд.», «и т.п..», «в тч.», «и др» → «и т.\u{202F}д.», «и т.\u{202F}п.», «в т.\u{202F}ч.», \
+                «и др.»",
+            hint: "починить сокращения: «и тд.» → «и т.\\,д.», «и т.п..» → «и т.\\,п.», «в тч.» → «в т.\\,ч.», \
+                «и др» → «и др.».",
+            class: Punct, presets: FROM_PUNCT,
+            kind: Kind::Replace,
+            steps: vec![
+                // ([иИ][ \t\u{A0}]+)   «и» and its space (kept as it is), group 1;
+                // т\.?[ \t\u{A0}\u{202F}]*([дп])\b\.{0,2}   «т» with or without its dot, «д» or «п» (group 2), and
+                // up to two dots: the doubled one of «и т.п..» is the full stop merged into the abbreviation.
+                tpl(r"\b([иИ][ \t\u{A0}]+)т\.?[ \t\u{A0}\u{202F}]*([дп])\b\.{0,2}", "${1}т.\u{202F}${2}."),
+                // «в т. ч.» written as «в тч.» or «в т ч».
+                tpl(r"\b([вВ][ \t\u{A0}]+)т\.?[ \t\u{A0}\u{202F}]*ч\b\.?", "${1}т.\u{202F}ч."),
+                // «и др.», «и пр.» that lost their dot.
+                tpl(r"\b([иИ][ \t\u{A0}]+)(др|пр)\b\.?", "${1}${2}."),
+            ],
+        },
+        Rule {
             id: "internet_lowercase", group: G_PROOF, title: "«Интернет» → «интернет» в середине предложения", class: Word,
             hint: "писать «интернет» со строчной в середине предложения: «в Интернете» → «в интернете».",
             presets: STRICT_ONLY,
@@ -1350,6 +1492,37 @@ fn build_rules() -> Vec<Rule> {
             )],
         },
         Rule {
+            id: "glued_units", group: G_NBSP,
+            title: "Единицы, слитые с числом: «25мм», «4м³», «300dpi», «12,1в» → «25\u{A0}мм», «12,1\u{A0}В»",
+            hint: "отделить единицу измерения от числа неразрывным пробелом: «25мм» → «25~мм», «4м³» → «4~м³», \
+                «300dpi» → «300~dpi», «45вт» → «45~Вт», «12,1в» → «12,1~В».",
+            class: Space, presets: FROM_PUNCT,
+            kind: Kind::Replace,
+            steps: vec![
+                // (\d)     the last digit of a number;
+                // (UNIT)   a unit that is nothing else when glued to a number: lengths and areas with an optional
+                //          power (мм, см, км, м², см³…), masses (мкг, мг, кг; not «г», which is a year), millilitres,
+                //          watts with prefixes, kilo- and millivolts, milliamperes, hertz, pascals, bits, bytes, «атм»,
+                //          «мин», «сек», and the resolutions dpi, lpi, ppi;
+                // ($|[^\p{L}\d])   no letter or digit after it (put back): «5мая» and «3минуты» stay as they are.
+                // Bare «г», «т», «л», «с», «А», «В», «Б» are not here: «1999г» and «10Б» (a school class) are no units.
+                tpl(
+                    r"(\d)((?:мк|н|м|с|д|к)?м[²³]?|(?:мк|м|к)г|мл|(?:к|М|Г)?Вт|кВ|мВ|мА|(?:к|М|Г)?Гц|(?:к|М)?Па|атм|(?:к|М|Г)?бит|(?:К|М|Г|Т)Б|мин|сек|dpi|lpi|ppi)($|[^\p{L}\d])",
+                    "${1}\u{A0}${2}${3}",
+                ),
+                // ((?:\b(?:д|дом|кв|корп|стр|оф|школ[а-я]*|класс[а-я]*)\.?|№)[ \t\u{A0}]*)?   an optional address or
+                //          school word before the number (group 1), in whose presence «15в» is a house, not volts;
+                // (\d+(?:[.,]\d+)?)   the number, group 2;
+                // (ватт|…|в|В|А|A)    a glued volt, ampere, or watt in any spelling, group 3;
+                // ($|[^\p{L}\d])      no letter or digit after it (put back), group 4.
+                // See `volts_fix`: a lower-case «в» is the preposition only when spaced, so a glued one is a volt.
+                func(
+                    r"((?:\b(?:д|дом|кв|корп|стр|оф|школ[а-я]*|класс[а-я]*)\.?|№)[ \t\u{A0}]*)?(\d+(?:[.,]\d+)?)(ватт|Ватт|ват|Ват|вт|ВТ|квт|КВт|КВТ|в|В|А|A)($|[^\p{L}\d])",
+                    volts_fix,
+                ),
+            ],
+        },
+        Rule {
             id: "nbsp_units", group: G_NBSP, title: "Физические величины: «5\u{A0}кг», «220\u{A0}В», «3\u{A0}см»",
             hint: "привязать единицы измерения к числу: «5 кг» → «5~кг», «220 В» → «220~В».",
             class: Space, presets: FROM_SPACES,
@@ -1365,7 +1538,7 @@ fn build_rules() -> Vec<Rule> {
                 // «кв. м» without a number.
                 tpl(r"\b((?i:кв|куб))\.[ \t]*(мм|см|дм|км|м)\b", "${1}.\u{A0}${2}"),
                 tpl(
-                    r"(\d)[ \t]+((?:мк|к|М|Г|Т|д|с|м|н)?(?:моль|атм|бит|пикс|dpi|Па|Дж|Гц|Кл|Вт|Зв|Ом|га|лм|лк|кд|пт|м|т|ц|с|г|л|Ф|А|В|Н|Б)|мин|сек|ч|КБ)\b",
+                    r"(\d)[ \t]+((?:мк|к|М|Г|Т|д|с|м|н)?(?:моль|атм|бит|пикс|dpi|lpi|ppi|Па|Дж|Гц|Кл|Вт|Зв|Ом|га|лм|лк|кд|пт|м|т|ц|с|г|л|Ф|А|В|Н|Б)|мин|сек|ч|КБ)\b",
                     "${1}\u{A0}${2}",
                 ),
             ],
@@ -1374,10 +1547,11 @@ fn build_rules() -> Vec<Rule> {
             id: "nbsp_number_words", group: G_NBSP, title: "Числа со словами: «5\u{A0}раз», «3\u{A0}млн», «10\u{A0}руб.»",
             hint: "привязать к числу следующее слово-счётчик: «5 раз» → «5~раз», «3 млн» → «3~млн».",
             class: Space, presets: FROM_SPACES,
-            // A digit, optional spaces, and a word beginning with «раз», «млн», «млрд», «тыс», «коп», «руб», «шт».
+            // A digit, optional spaces, and a word beginning with «раз», «млн», «млрд», «трлн», «тыс», «коп», «руб»,
+            // «шт», «долл», «евро», «грн»: «45долл.» → «45 долл.».
             // No closing `\b` on purpose: «5 рублей», «2 тысячи», «3 раза» are tied as well.
             kind: Kind::Replace,
-            steps: vec![tpl(r"(\d)[ \t]*((?i:раз|млн|млрд|тыс|коп|руб|шт))", "${1}\u{A0}${2}")],
+            steps: vec![tpl(r"(\d)[ \t]*((?i:раз|млн|млрд|трлн|тыс|коп|руб|шт|долл|евро|грн))", "${1}\u{A0}${2}")],
         },
         Rule {
             id: "nbsp_currency", group: G_NBSP, title: "Знак валюты привязан к числу: «300\u{A0}$», «5\u{A0}€»", class: Space,
@@ -1414,7 +1588,7 @@ fn build_rules() -> Vec<Rule> {
         },
         Rule {
             id: "nbsp_abbreviations", group: G_NBSP, title: "Сокращения: «т.\u{202F}е.», «до\u{A0}н.\u{202F}э.», «с.\u{202F}г.»",
-            hint: "соединить части сокращений: «т. е.» → «т.\\,е.», «до н. э.» → «до~н.\\,э.».",
+            hint: "соединить части сокращений: «т. е.» → «т.\\,е.», «до н. э.» → «до~н.\\,э.», «P.S.» → «P.\\,S.».",
             class: Space, presets: FROM_SPACES,
             kind: Kind::Replace,
             steps: vec![
@@ -1428,6 +1602,13 @@ fn build_rules() -> Vec<Rule> {
                 tpl(r"\b((?i:н))\.[ \t]*((?i:э))\.", "${1}.\u{202F}${2}."),
                 // «с. г.» (сего года); lower case only, since «С. Г.» are more likely initials.
                 tpl(r"\b(с)\.[ \t]*(г)\.", "${1}.\u{202F}${2}."),
+                // «P. P. S.» and «P. S.»: the letters joined by narrow no-break spaces, a lost final dot restored.
+                // The first dot is required, so that «PS5» and a bare «PS» stay as they are.
+                tpl(
+                    r"\b([Pp])\.[ \t\u{A0}\u{202F}]*([Pp])\.[ \t\u{A0}\u{202F}]*([Ss])\b\.?",
+                    "${1}.\u{202F}${2}.\u{202F}${3}.",
+                ),
+                tpl(r"\b([Pp])\.[ \t\u{A0}\u{202F}]*([Ss])\b\.?", "${1}.\u{202F}${2}."),
             ],
         },
         Rule {
@@ -1447,13 +1628,30 @@ fn build_rules() -> Vec<Rule> {
             ],
         },
         Rule {
+            id: "nbsp_company_forms", group: G_NBSP,
+            title: "Формы собственности: «ООО\u{A0}«Ромашка»», «ЗАО\u{A0}Альфа», «ИП\u{A0}Иванов»",
+            hint: "привязать форму собственности к названию: «ООО «Ромашка»» → «ООО~«Ромашка»», «ИП Иванов» → \
+                «ИП~Иванов».",
+            class: Space, presets: FROM_SPACES,
+            // \b(ООО|ОАО|…|НИИ)   an abbreviation of a form of ownership (or of a research institute) as a whole word;
+            // [ \t]+               the spaces after it;
+            // (["«„“A-ZА-ЯЁ])      the name, opening with a quotation mark or a capital.
+            kind: Kind::Replace,
+            steps: vec![tpl(
+                r#"\b(ООО|ОАО|ЗАО|ПАО|НАО|АО|ИП|ЧП|ТОО|ОДО|АНО|НКО|ГУП|МУП|ФГУП|ГБУ|МБУ|НИИ)[ \t]+(["«„“A-ZА-ЯЁ])"#,
+                "${1}\u{A0}${2}",
+            )],
+        },
+        Rule {
             id: "nbsp_numero_signs", group: G_NBSP, title: "Привязка знаков «№», «#», «§» к числу узким неразрывным пробелом",
-            hint: "привязать «№», «#», «§» к числу: «№ 5» → «№\\,5», «§ 3» → «§\\,3».",
+            hint: "привязать «№», «#», «§» к числу: «№ 5» → «№\\,5», «§ 3» → «§\\,3», «§IV» → «§\\,IV».",
             class: Space, presets: FROM_SPACES,
             kind: Kind::Replace,
             steps: vec![
                 // ([№§])[ \t\u{A0}]*(\d)   the numero or section sign, any spaces (or none), and a digit: «№5», «§ 3».
                 tpl(r"([№§])[ \t\u{A0}]*(\d)", "${1}\u{202F}${2}"),
+                // §[ \t\u{A0}]*([IVXLC]+)\b   the section sign before a Roman numeral as a whole word: «§IV» → «§ IV».
+                tpl(r"(§)[ \t\u{A0}]*([IVXLC]+)\b", "${1}\u{202F}${2}"),
                 // ([ \t\u{A0}(«„])#[ \t\u{A0}]*(\d)   a hash meaning a number. It must follow a space, a bracket, or an
                 // opening quote, which keeps out «C#5», the entity «&#8212;», and a Markdown heading «# 1. …» at the
                 // start of a line (no space before it there).
@@ -1522,9 +1720,10 @@ fn build_rules() -> Vec<Rule> {
             )],
         },
         Rule {
-            id: "ellipsis_suspicious", group: G_STRICT_AMB, title: "Две точки «..» или «.?» — многоточие?", class: Punct,
-            hint: "спросить, не многоточие ли две точки или «.?»: «Ну..» → «Ну…».",
-            presets: STRICT_ONLY,
+            id: "ellipsis_suspicious", group: G_PROOF, title: "Две точки «..» или «.?» — многоточие?", class: Punct,
+            hint: "спросить, не многоточие ли две точки или «.?»: «Ну..» → «Ну…», «Что.?» → «Что?..».",
+            // From preset 3 on: two dots are always doubtful, so the place is marked red and offered, never fixed.
+            presets: FROM_PROOF,
             kind: Kind::Ambiguous,
             steps: vec![
                 // Exactly two dots after anything but «?», «!», a dot, or a space: an ellipsis with a dot missing, or a
@@ -1793,15 +1992,35 @@ fn build_rules() -> Vec<Rule> {
         // ── 6½. Unbreakable constructions for export, after everything that reads ranges and numerals ───────────────
         Rule {
             id: "nobr_ranges", group: G_NBSP, title: "Неразрывные диапазоны: «стр.~\\mbox{55--67}», «<nobr>55–67</nobr>»",
-            hint: "сделать диапазоны неразрывными: LaTeX «стр.~\\mbox{55--67}», HTML «<nobr>55–67</nobr>».",
+            hint: "сделать диапазоны неразрывными: LaTeX «стр.~\\mbox{55--67}», HTML «<nobr>55–67</nobr>»; время \
+                целиком: «<nobr>11:30–13:00</nobr>».",
             class: Space, presets: FROM_SPACES,
-            // ([^\u{E009}IVXLCDM\d]|^)   the start, or a character that is neither a digit, a Roman numeral, nor the
-            //                            opening marker itself (so that a wrapped range is not wrapped twice);
-            // ((?:\d+|[IVXLCDM]+)–(?:\d+|[IVXLCDM]+))   two Arabic or two Roman numbers joined by an en dash.
+            // ([^\u{E009}IVXLCDM\d:]|^)  the start, or a character that is neither a digit, a Roman numeral, a colon,
+            //                            nor the opening marker itself (so that a wrapped range is not wrapped twice);
+            // ((?:\d+(?::\d{2}){0,2}|[IVXLCDM]+)–(?:…))   two Arabic numbers, times («11:30», «9:30:15»), or Roman
+            //                            numbers joined by an en dash. A time is taken whole, so «11:30–13:00» is one
+            //                            unbreakable unit and not «11:<nobr>30–13</nobr>:00».
             // The range is wrapped into markers: LaTeX `\mbox{55--67}`, HTML `<nobr>55&ndash;67</nobr>`, nothing in
             // plain text. TeX may otherwise break a line after the `--` of a range.
             kind: Kind::Replace,
-            steps: vec![tpl(r"([^\u{E009}IVXLCDM\d]|^)((?:\d+|[IVXLCDM]+)–(?:\d+|[IVXLCDM]+))", "${1}\u{E009}${2}\u{E00A}")],
+            steps: vec![tpl(
+                r"([^\u{E009}IVXLCDM\d:]|^)((?:\d+(?::\d{2}){0,2}|[IVXLCDM]+)–(?:\d+(?::\d{2}){0,2}|[IVXLCDM]+))",
+                "${1}\u{E009}${2}\u{E00A}",
+            )],
+        },
+        Rule {
+            id: "nobr_ip", group: G_NBSP, title: "Неразрывные IP-адреса: «\\mbox{127.0.0.1}», «<nobr>127.0.0.1</nobr>»",
+            hint: "запретить разрыв IP-адреса при переносе строки: LaTeX «\\mbox{127.0.0.1}», HTML \
+                «<nobr>127.0.0.1</nobr>».",
+            class: Space, presets: FROM_SPACES,
+            // (^|[^\d.\u{E009}])          the start or a character that is no digit, dot, or opening marker (put back);
+            // (\d{1,3}(?:\.\d{1,3}){3})   four groups of one to three digits joined by dots;
+            // ($|[^\d.]|\.(?:[^\d]|$))    no further digit or group after it: a full stop after the address is fine.
+            // `ip_fix` checks that every group is at most 255 and wraps the address into the range markers (LaTeX
+            // `\mbox{…}`, HTML `<nobr>…</nobr>`, nothing in plain text). A date «24.08.2022» has only three groups.
+            // The trailing guard may swallow the space before the next address, hence the second pass.
+            kind: Kind::Replace,
+            steps: vec![func(IP_ADDRESS, ip_fix), func(IP_ADDRESS, ip_fix)],
         },
         Rule {
             id: "hard_hyphen_numerals", group: G_NBSP, title: "Жёсткий дефис в «3-й», «XX-го»: LaTeX «3\"~й», HTML «<nobr>3-й</nobr>»",
@@ -2137,6 +2356,99 @@ fn phone_fix(caps: &Captures<'_>) -> String {
 /// A local phone number after its guard character (see `phone_numbers`).
 fn local_phone_fix(caps: &Captures<'_>) -> String {
     format!("{}{}", &caps[1], phone_normalised(&caps[2]))
+}
+
+/// A month name in any case form, for `month_range`: «январь», «января», «январю», «январе», «январём»; «март»,
+/// «марта», «марту», «марте», «мартом»; «май», «мая», «маю», «мае», «маем», and so on. Used inside `\b…\b`, so an
+/// alternative that leaves letters behind («мае» before «маем») is abandoned for a longer one.
+const MONTHS: &str = concat!(
+    "январ(?:ь|я|ю|е|ём)|феврал(?:ь|я|ю|е|ём)|март(?:а|у|е|ом)?|апрел(?:ь|я|ю|е|ем)|ма(?:й|я|ю|е|ем)|",
+    "июн(?:ь|я|ю|е|ем)|июл(?:ь|я|ю|е|ем)|август(?:а|у|е|ом)?|сентябр(?:ь|я|ю|е|ём)|октябр(?:ь|я|ю|е|ём)|",
+    "ноябр(?:ь|я|ю|е|ём)|декабр(?:ь|я|ю|е|ём)",
+);
+
+/// An IPv4 address with its guards, for `nobr_ip` (see the rule for the parts).
+const IP_ADDRESS: &str = r"(^|[^\d.\u{E009}])(\d{1,3}(?:\.\d{1,3}){3})($|[^\d.]|\.(?:[^\d]|$))";
+
+/// «Гост р 52289–2004» → «ГОСТ Р 52289‑2004» (see `gost`): upper case, no-break spaces between the parts, and a
+/// non-breaking hyphen (U+2011) before the year, which the range rules do not take for a dash.
+fn gost_fix(caps: &Captures<'_>) -> String {
+    let mut out = String::from("ГОСТ\u{A0}");
+    if caps.get(1).is_some() {
+        out.push_str("Р\u{A0}");
+    }
+    if let Some(prefix) = caps.get(2) {
+        out.push_str(prefix.as_str().trim_end_matches([' ', '\t', '\u{A0}']));
+        out.push('\u{A0}');
+    }
+    out.push_str(&caps[3]);
+    if let Some(year) = caps.get(4) {
+        out.push('\u{2011}');
+        out.push_str(year.as_str());
+    }
+    out
+}
+
+/// The dashes of an arithmetic expression become minus signs, but only next to an equals sign (see
+/// `minus_in_formula`); without one the expression is returned as it was, to be judged by the range rules.
+fn minus_fix(caps: &Captures<'_>) -> String {
+    let (before, after) = (caps.get(1), caps.get(3));
+    if before.is_none() && after.is_none() {
+        return caps[0].to_owned();
+    }
+    let minus = |c: char| if matches!(c, '-' | '–' | '—' | '‒') { '−' } else { c };
+    let expression: String = caps[2].chars().map(minus).collect();
+    format!("{}{expression}{}", before.map_or("", |m| m.as_str()), after.map_or("", |m| m.as_str()))
+}
+
+/// «IX в до н.э» → «IX в. до н. э.» (see `era_abbreviation`). The year or century is tied to its «г.» or «в.» and the
+/// latter to «н. э.» by no-break spaces; with «до» a plain space precedes it, so that no chain of four tied words
+/// forms, and «до» is tied to «н. э.». The two letters of «н. э.» are joined by a narrow no-break space.
+fn era_fix(caps: &Captures<'_>) -> String {
+    let mut out = caps[1].to_owned();
+    let before_era = caps.get(3).is_some();
+    if let Some(unit) = caps.get(2) {
+        out.push('\u{A0}');
+        out.push_str(unit.as_str());
+        out.push('.');
+    }
+    out.push_str(if before_era { " до\u{A0}" } else { "\u{A0}" });
+    out.push_str("н.\u{202F}э.");
+    out
+}
+
+/// Volts, amperes, and watts glued to a number (see `glued_units`): «12,1в» → «12,1 В», «45вт» → «45 Вт». A single
+/// letter after a whole number is taken for a unit only for the usual voltages (12, 24, 36, 48, or 100 and more):
+/// «5В» and «10А» may be school classes, «15в» a house, and a whole number with «в.» a century. Amperes need a
+/// fraction («2,4А»), since «12А» is as likely a flat. After an address word (group 1) nothing changes.
+fn volts_fix(caps: &Captures<'_>) -> String {
+    let (number, written, after) = (&caps[2], &caps[3], &caps[4]);
+    let unit = match written {
+        "в" | "В" => "В",
+        "А" | "A" => "А",
+        "квт" | "КВт" | "КВТ" => "кВт",
+        _ => "Вт",
+    };
+    let fraction = number.contains([',', '.']);
+    let usual_voltage = number.parse::<u32>().is_ok_and(|n| matches!(n, 12 | 24 | 36 | 48) || n >= 100);
+    let letter_ok = match unit {
+        "В" => fraction || (usual_voltage && !(written == "в" && after == ".")),
+        "А" => fraction,
+        _ => true,
+    };
+    if caps.get(1).is_some() || !letter_ok {
+        return caps[0].to_owned();
+    }
+    format!("{number}\u{A0}{unit}{after}")
+}
+
+/// An IP address wrapped into the range markers (see `nobr_ip`), if every group is at most 255.
+fn ip_fix(caps: &Captures<'_>) -> String {
+    let address = &caps[2];
+    if !address.split('.').all(|group| group.parse::<u16>().is_ok_and(|n| n <= 255)) {
+        return caps[0].to_owned();
+    }
+    format!("{}\u{E009}{address}\u{E00A}{}", &caps[1], &caps[3])
 }
 
 /// «3x4» → «3 × 4» with narrow no-break spaces (see `multiplication`). A hexadecimal «0x10» (zero, a glued Latin
@@ -3206,6 +3518,64 @@ mod tests {
         ),
         ("hyphen_to_dash", "Я помню чудное мгновенье -\nПередо мной явилась ты, перене-\nсённый", "Я помню чудное мгновенье —\nПередо мной явилась ты, перене-\nсённый"),
         ("year_range", "в 1991 - 1999 годах", "в 1991–1999 годах"),
+        // The additions after comparing with Spearance's typographer (typograf.ru).
+        (
+            "month_range",
+            "в апреле-мае, ноября - декабря, Мая–июня; март - это месяц, мама-мае",
+            "в апреле—мае, ноября—декабря, Мая—июня; март - это месяц, мама-мае",
+        ),
+        (
+            "gost",
+            "Гост 5773-90, гост р 52289–2004, ГОСТ ISO 9001-2011, ГОСТ 7.1-2003, ГОСТа",
+            "ГОСТ\u{A0}5773\u{2011}90, ГОСТ\u{A0}Р\u{A0}52289\u{2011}2004, ГОСТ\u{A0}ISO\u{A0}9001\u{2011}2011, \
+             ГОСТ\u{A0}7.1\u{2011}2003, ГОСТа",
+        ),
+        (
+            "minus_in_formula",
+            "5 - 3 = 2, x = 10-4, 7-2=5, 1,5–0,5 = 1, но стр. 5-10 и 5 - 9",
+            "5 − 3 = 2, x = 10−4, 7−2=5, 1,5−0,5 = 1, но стр. 5-10 и 5 - 9",
+        ),
+        (
+            "year_century_abbreviations",
+            "1999–2001г.г., XIXв., V–VIвв до, XIV вв, XIX–XX в., 2019–2021 г., в 1991 г. г. Ленинград, глава V в книге",
+            "1999–2001\u{A0}гг., XIX\u{A0}в., V–VI\u{A0}вв. до, XIV\u{A0}вв., XIX–XX\u{A0}вв., 2019–2021\u{A0}гг., \
+             в 1991 г. г. Ленинград, глава V в книге",
+        ),
+        (
+            "era_abbreviation",
+            "в 5 г нэ, 5 г н.э было, IX в до н.э, 1453–1450 гг. до н. э., 5-м г. до нэ.",
+            "в 5\u{A0}г.\u{A0}н.\u{202F}э., 5\u{A0}г.\u{A0}н.\u{202F}э. было, IX\u{A0}в. до\u{A0}н.\u{202F}э., \
+             1453–1450\u{A0}гг. до\u{A0}н.\u{202F}э., 5-м\u{A0}г. до\u{A0}н.\u{202F}э.",
+        ),
+        (
+            "money_abbreviations",
+            "45тыс.долл., 64 млн.евро, 5млрд.руб., 3,65уе, 5 у.е, 2 тыс. у.е., уехал",
+            "45тыс.\u{A0}долл., 64 млн\u{A0}евро, 5млрд\u{A0}руб., 3,65\u{A0}у.\u{202F}е., 5\u{A0}у.\u{202F}е., \
+             2 тыс.\u{A0}у.\u{202F}е., уехал",
+        ),
+        (
+            "etc_abbreviations",
+            "и тд., и т.п.., в тч. и др, Иван и пр. и т. д.",
+            "и т.\u{202F}д., и т.\u{202F}п., в т.\u{202F}ч. и др., Иван и пр. и т.\u{202F}д.",
+        ),
+        (
+            "glued_units",
+            "25мм, 4м³, 300dpi, 3,2ГГц, 350мА, 45вт, 60Ват, 2квт, 12,1в силы, 24В, 2,4А, 1990в., 5В класс, \
+             д. 15в, 12А, 5мая, 3минуты",
+            "25\u{A0}мм, 4\u{A0}м³, 300\u{A0}dpi, 3,2\u{A0}ГГц, 350\u{A0}мА, 45\u{A0}Вт, 60\u{A0}Вт, 2\u{A0}кВт, \
+             12,1\u{A0}В силы, 24\u{A0}В, 2,4\u{A0}А, 1990в., 5В класс, д. 15в, 12А, 5мая, 3минуты",
+        ),
+        (
+            "nbsp_company_forms",
+            "ООО «Ромашка», ЗАО Альфа, ИП Иванов, НИИ \"Зелёный\", ПАО банк",
+            "ООО\u{A0}«Ромашка», ЗАО\u{A0}Альфа, ИП\u{A0}Иванов, НИИ\u{A0}\"Зелёный\", ПАО банк",
+        ),
+        (
+            "nobr_ip",
+            "Адрес 127.0.0.1. Также 8.8.8.8 и 1.1.1.1, но не 24.08.2022, 300.1.1.1 и 1.2.3.4.5",
+            "Адрес \u{E009}127.0.0.1\u{E00A}. Также \u{E009}8.8.8.8\u{E00A} и \u{E009}1.1.1.1\u{E00A}, \
+             но не 24.08.2022, 300.1.1.1 и 1.2.3.4.5",
+        ),
         (
             "hyphen_to_dash",
             "Он - врач.\n- Привет!\n–Да\n-то\nслово— слово и слово —слово, a − b, 5 − 3",
@@ -3592,7 +3962,7 @@ mod tests {
         assert_eq!(marked.propose(&rule.steps[0], rule, false), 1);
         assert_eq!(marked.text(), "«Он <...> ушёл»");
         marked.choose(0, 1);
-        assert_eq!(marked.export(crate::formats::Format::Latex, crate::formats::Format::Latex), "<<Он \\skipped{} ушёл>>");
+        assert_eq!(marked.export(crate::formats::Format::Latex, crate::formats::Format::Latex), "«Он \\skipped{} ушёл»");
         assert_eq!(marked.export(crate::formats::Format::Plain, crate::formats::Format::Plain), "«Он <…> ушёл»");
     }
 
@@ -3739,6 +4109,59 @@ mod tests {
             assert!(!out.contains("$~") && !out.contains(")~\"") && !out.contains("}~"), "{preset}: {out}");
             assert!(out.contains("$x$ \"--- это") && out.contains("и~$y$"), "{preset}: {out}");
         }
+    }
+
+    /// The extended rules from the comparison with Spearance's typographer, one by one, and the whole pipeline on
+    /// his sample lines in all three output formats.
+    #[test]
+    fn spearance_gaps_are_filled() {
+        // Rules extended rather than added: each new branch runs once.
+        assert_eq!(run("roman_range", "XX-XXIв., XIV-XIвв до"), "XX–XXIв., XIV–XIвв до");
+        assert_eq!(run("hyphen_taki", "все таки ушёл"), "все-таки ушёл");
+        assert_eq!(run("nbsp_number_words", "45долл., 5 евро, 3 грн"), "45\u{A0}долл., 5\u{A0}евро, 3\u{A0}грн");
+        assert_eq!(run("nbsp_units", "600 lpi, 72 ppi"), "600\u{A0}lpi, 72\u{A0}ppi");
+        let ps = run("nbsp_abbreviations", "P.S. привет, P. P. S текст");
+        assert_eq!(ps, "P.\u{202F}S. привет, P.\u{202F}P.\u{202F}S. текст");
+        assert_eq!(run("nbsp_numero_signs", "§IV и § XXIII, но §Ivan"), "§\u{202F}IV и §\u{202F}XXIII, но §Ivan");
+        // A time range is unbreakable as a whole, not between the minutes of one time and the hours of the other.
+        assert_eq!(
+            run("nobr_ranges", "с 11:30–13:00 и 9:30:15–10:00"),
+            "с \u{E009}11:30–13:00\u{E00A} и \u{E009}9:30:15–10:00\u{E00A}"
+        );
+        // The whole pipeline: the strictest preset, plain input, each output format.
+        let text = "Собеседования с 11:30-13:00, адрес 8.8.8.8. Гост 5773-90. 5 - 3 = 2, но стр. 5-10.";
+        let export = |to: Format| {
+            let mut settings =
+                crate::settings::Settings { input_format: Format::Plain, output_format: to, ..Default::default() };
+            settings.apply_preset("strict");
+            settings.sync_auto_rules();
+            crate::engine::typograph(text, &settings).marked.export(to, Format::Plain)
+        };
+        let html = export(Format::Html);
+        assert!(html.contains("<nobr>11:30&ndash;13:00</nobr>") && html.contains("<nobr>8.8.8.8</nobr>"), "{html}");
+        assert!(html.contains("ГОСТ&nbsp;5773&#8209;90") && html.contains("5 &minus; 3 = 2"), "{html}");
+        let latex = export(Format::Latex);
+        assert!(latex.contains(r"\mbox{11:30--13:00}") && latex.contains(r"\mbox{8.8.8.8}"), "{latex}");
+        assert!(latex.contains("ГОСТ~5773\"~90") && latex.contains(r"\mbox{5--10}"), "{latex}");
+        let plain = export(Format::Plain);
+        assert!(plain.contains("11:30–13:00") && plain.contains("5 − 3 = 2") && plain.contains("5–10"), "{plain}");
+    }
+
+    /// Two dots are doubtful from preset 3 on: the place is offered (red), not fixed, and the earlier rules leave it
+    /// for the question. Preset 2 does not ask.
+    #[test]
+    fn two_dots_are_asked_from_proofreading_on() {
+        let asked = |preset: &str| {
+            let mut settings = crate::settings::Settings::default();
+            settings.apply_preset(preset);
+            settings.sync_auto_rules();
+            let out = crate::engine::typograph("Проехали.. Что.? Ну...", &settings).marked;
+            out.choices().iter().filter(|c| c.rule_id == "ellipsis_suspicious").count()
+        };
+        for preset in ["proof", "strict", "paranoia"] {
+            assert_eq!(asked(preset), 2, "{preset}");
+        }
+        assert_eq!(asked("punct"), 0);
     }
 
     /// The math switches are paired over the text: kinds must match, and a blank line closes nothing but resets.

@@ -1023,7 +1023,7 @@ mod tests {
         assert_eq!(
             out,
             "Он \"--- врач, $a - b = 3 x 4$, \\[x  -  y\\], \\verb|a - \"b\"| и~\\verb+ - + \
-             \\begin{verbatim}\n5 - 9 \"q\"\n\\end{verbatim} % цена $5 - 6\n\\mbox{5--9} <<ок>>"
+             \\begin{verbatim}\n5 - 9 \"q\"\n\\end{verbatim} % цена $5 - 6\n\\mbox{5--9} «ок»"
         );
     }
 
@@ -1096,7 +1096,7 @@ mod tests {
         // From preset 2 on, the English pair becomes Russian quotes and the real apostrophe still gets its «’».
         settings.apply_preset("punct");
         let out = typograph(text, &settings).marked;
-        assert_eq!(out.export(Format::Latex, Format::Latex), "Это <<пример>> и~it’s.");
+        assert_eq!(out.export(Format::Latex, Format::Latex), "Это «пример» и~it’s.");
         assert_eq!(out.export(Format::Plain, Format::Latex), "Это «пример» и\u{A0}it’s.");
     }
 

@@ -119,7 +119,7 @@ const HTML_MARKUP: &[(char, &str)] = &[('&', "&amp;"), ('<', "&lt;"), ('>', "&gt
 
 /// Typographic characters and their LaTeX (babel-russian) commands.
 const LATEX_COMMANDS: &[(char, &str)] = &[
-    ('\u{A0}', "~"), ('\u{202F}', "\\,"), ('\u{2009}', "\\,"), ('\u{2011}', "\"~"), ('—', "---"), ('–', "--"), ('«', "<<"), ('»', ">>"), ('„', "\\glqq{}"),
+    ('\u{A0}', "~"), ('\u{202F}', "\\,"), ('\u{2009}', "\\,"), ('\u{2011}', "\"~"), ('—', "---"), ('–', "--"), ('„', "\\glqq{}"),
     ('“', "\\grqq{}"), ('”', "''"), ('…', "\\ldots{}"), ('\u{AD}', "\\-"), ('©', "\\copyright{}"), ('°', "\\textdegree{}"),
     ('№', "\\No{}"), ('§', "\\S{}"), ('±', "$\\pm$"), ('×', "$\\times$"), ('−', "$-$"),
     ('²', "\\textsuperscript{2}"), ('³', "\\textsuperscript{3}"), ('≈', "$\\approx$"), ('≠', "$\\neq$"), ('≤', "$\\leq$"),
@@ -538,7 +538,8 @@ mod tests {
     fn tex_quotes_are_decoded_and_round_trip() {
         let (text, _) = import("``пример'' и <<ёлочки>>, $f''(x)$", Format::Latex);
         assert_eq!(text, "\u{E008}пример” и «ёлочки», $f''(x)$");
-        assert_eq!(export(&text, Format::Latex, Format::Latex), "``пример'' и <<ёлочки>>, $f''(x)$");
+        // The guillemets are read from «<<…>>» but written as they are: T2A fonts with utf8 input have them.
+        assert_eq!(export(&text, Format::Latex, Format::Latex), "``пример'' и «ёлочки», $f''(x)$");
         assert_eq!(export(&text, Format::Plain, Format::Latex), "“пример” и «ёлочки», $f''(x)$");
         assert_eq!(export("“пример”", Format::Html, Format::Plain), "&ldquo;пример&rdquo;");
         assert_eq!(export(&text[..text.find(' ').unwrap()], Format::Html, Format::Latex), "&ldquo;пример&rdquo;");
@@ -578,7 +579,7 @@ mod tests {
         let (text, warnings) = import(src, Format::Latex);
         assert_eq!(text, "в\u{A0}доме — и т.\u{202F}д. «цитата» … 5\\% „x“ \\dotsc");
         assert!(warnings.is_empty());
-        assert_eq!(export(&text, Format::Latex, Format::Latex), "в~доме --- и т.\\,д. <<цитата>> \\ldots{} 5\\% \\glqq{}x\\grqq{} \\dotsc");
+        assert_eq!(export(&text, Format::Latex, Format::Latex), "в~доме --- и т.\\,д. «цитата» \\ldots{} 5\\% \\glqq{}x\\grqq{} \\dotsc");
         assert_eq!(export("50% ~", Format::Latex, Format::Plain), "50\\% \\textasciitilde{}");
         assert!(import("$x$ \\skipped{}", Format::Latex).1.is_empty(), "formulae are protected by a rule now");
         assert_eq!(import("\\skipped{}", Format::Latex).0, "<…>");

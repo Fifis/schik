@@ -6,6 +6,12 @@ dist = "dist"
 public_url = "./"
 filehash = true
 
+[tools]
+# Pin Binaryen: otherwise Trunk takes any `wasm-opt` on the PATH, and the old one of the system (version 108)
+# mislabels the externref table that wasm-bindgen 0.2.130 exports, so the release page fails to start
+# («WebAssembly.Table.set(): Argument 1 is invalid for table»). Version 131 is kept in ~/.cache/trunk.
+wasm_opt = "version_131"
+
 [serve]
 addresses = ["127.0.0.1"]
 port = 8080
