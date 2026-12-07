@@ -26,5 +26,9 @@
 "msg.copied": "Résultat copié dans le presse-papiers en texte brut.",
 "msg.copy-failed": "Presse-papiers indisponible : la page doit être ouverte en HTTPS ou depuis localhost.",
 "msg.sample-loaded": "Texte d’essai inséré ; caractères : {count}.",
-"msg.sample-failed": "Impossible de charger le texte d’essai."
+"msg.sample-failed": "Impossible de charger le texte d’essai.",
+"about.heading": "À propos",
+"example.heading": "Exemple",
+"example.before": "Avant",
+"example.after": "Après"
 }

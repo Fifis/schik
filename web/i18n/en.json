@@ -36,6 +36,9 @@
 "msg.unchanged": "Neither the text nor the settings have changed: processing again was skipped.",
 "msg.report": "Replacements: {total} ({classes}). Ambiguous places: {ambiguous}. Characters: {characters}. Time: {milliseconds} ms.",
 "msg.warning": "Warning: {text}",
+"msg.notice.settings.invalid_json": "The settings file is not valid JSON: {error}",
+"msg.notice.settings.unknown_preset": "Rule ‘{rule}’: unknown preset ‘{preset}’",
+"msg.notice.settings.unknown_rule": "Unknown rule ‘{rule}’ skipped",
 "msg.processed": "Processed in {milliseconds} ms; replacements: {total}, ambiguous places: {ambiguous}.",
 "msg.ambiguous-hint": "Ambiguous places are highlighted in red: hover over them or click to choose a variant.",
 "msg.stale-because": "{reason}: the result is out of date; press ‘{process}’.",
@@ -55,5 +58,12 @@
 "msg.babel-on": "Input format: {format}; protection of babel macros on.",
 "msg.babel-off": "Input format: {format}; protection of babel macros off.",
 "msg.preamble": "LaTeX preamble: {preamble}.",
-"msg.preset": "Preset ‘{preset}’ selected."
+"msg.preset": "Preset ‘{preset}’ selected.",
+"about.1": "SchiK is a typographer for Russian texts: it corrects the commonest typesetting errors, the ones that make a text look careless. Straight quotation marks become «ёлочки» and „лапки“, hyphens between words become dashes, and three full stops become an ellipsis; superfluous spaces are removed, missing ones are added, and prepositions, initials, numbers, and abbreviations are bound to their neighbours by non-breaking spaces.",
+"about.2": "Text can be read and written as plain text, LaTeX, or HTML, with formulae, commands, and markup protected. More than 150 rules are arranged in groups and six presets, from bare format conversion to strict proofreading. Ambiguous places are highlighted, and you decide each of them.",
+"about.3": "Processing takes place entirely in your browser, by WebAssembly; the text is never sent anywhere. SchiK is free software under the EUPL-1.2 licence, and its source code is open on GitHub.",
+"about.4": "SchiK is the second tool of the triad: before it, Reflower removes hard line breaks; after it, Yoprst restores the letter ё.",
+"example.lang": "en",
+"example.input": "The 1991-1999 edition  (pages 5-10) shows a 3x4 grid at 20°C. (c) Smith&Wesson",
+"example.output": "The 1991–1999 edition (pages 5–10) shows a 3\u202f×\u202f4 grid at 20\u202f°C. © Smith & Wesson"
 }

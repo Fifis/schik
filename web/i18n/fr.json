@@ -36,6 +36,9 @@
 "msg.unchanged": "Ni le texte ni les réglages n’ont changé : nouveau traitement ignoré.",
 "msg.report": "Remplacements : {total} ({classes}). Cas ambigus : {ambiguous}. Caractères : {characters}. Durée : {milliseconds} ms.",
 "msg.warning": "Avertissement : {text}",
+"msg.notice.settings.invalid_json": "Le fichier de réglages n’est pas du JSON valide : {error}",
+"msg.notice.settings.unknown_preset": "Règle « {rule} » : préréglage inconnu « {preset} »",
+"msg.notice.settings.unknown_rule": "Règle inconnue « {rule} » ignorée",
 "msg.processed": "Traité en {milliseconds} ms ; remplacements : {total}, cas ambigus : {ambiguous}.",
 "msg.ambiguous-hint": "Les cas ambigus sont surlignés en rouge : survolez-les ou cliquez pour choisir une variante.",
 "msg.stale-because": "{reason} : le résultat est périmé ; appuyez sur « {process} ».",
@@ -55,5 +58,12 @@
 "msg.babel-on": "Format d’entrée : {format} ; protection des macros babel activée.",
 "msg.babel-off": "Format d’entrée : {format} ; protection des macros babel désactivée.",
 "msg.preamble": "Préambule LaTeX : {preamble}.",
-"msg.preset": "Préréglage « {preset} » choisi."
+"msg.preset": "Préréglage « {preset} » choisi.",
+"about.1": "SchiK est un correcteur typographique pour les textes russes : il corrige les fautes de composition les plus fréquentes, celles qui donnent au texte un air négligé. Les guillemets droits deviennent les guillemets russes «ёлочки» et „лапки“, les traits d’union entre les mots deviennent des tirets, trois points deviennent des points de suspension ; les espaces superflues disparaissent, les espaces manquantes sont ajoutées, et les prépositions, initiales, nombres et abréviations sont liés à leurs voisins par des espaces insécables.",
+"about.2": "Le texte peut être lu et produit en texte brut, en LaTeX ou en HTML, les formules, commandes et balises restant protégées. Plus de 150 règles sont réparties en groupes et en six préréglages, de la simple conversion de format à la correction stricte. Les cas ambigus sont mis en évidence, et c’est vous qui décidez.",
+"about.3": "Le traitement a lieu entièrement dans votre navigateur, grâce à WebAssembly ; le texte n’est envoyé nulle part. SchiK est un logiciel libre sous licence EUPL-1.2, dont le code source est ouvert sur GitHub.",
+"about.4": "SchiK est le deuxième outil de la triade : avant lui, Reflower supprime les retours à la ligne forcés ; après lui, Yoprst rétablit la lettre ё.",
+"example.lang": "fr",
+"example.input": "L’édition 1991-1999  (pages 5-10) montre une grille 3x4 à 20°C. (c) Dupont&Fils",
+"example.output": "L’édition 1991–1999 (pages 5–10) montre une grille 3\u202f×\u202f4 à 20\u202f°C. © Dupont & Fils"
 }

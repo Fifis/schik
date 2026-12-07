@@ -26,5 +26,9 @@
 "msg.copied": "Результат скопирован в буфер обмена как простой текст.",
 "msg.copy-failed": "Буфер обмена недоступен: страница должна открываться по HTTPS или с localhost.",
 "msg.sample-loaded": "Вставлен пробный текст; символов: {count}.",
-"msg.sample-failed": "Не удалось загрузить пробный текст."
+"msg.sample-failed": "Не удалось загрузить пробный текст.",
+"about.heading": "О программе",
+"example.heading": "Пример",
+"example.before": "До",
+"example.after": "После"
 }

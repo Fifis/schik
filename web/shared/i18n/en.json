@@ -26,5 +26,9 @@
 "msg.copied": "Result copied to the clipboard as plain text.",
 "msg.copy-failed": "The clipboard is unavailable: the page must be opened over HTTPS or from localhost.",
 "msg.sample-loaded": "Sample text inserted; characters: {count}.",
-"msg.sample-failed": "The sample text could not be loaded."
+"msg.sample-failed": "The sample text could not be loaded.",
+"about.heading": "About",
+"example.heading": "Example",
+"example.before": "Before",
+"example.after": "After"
 }

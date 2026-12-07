@@ -10,13 +10,14 @@
        hook) writes schik-<locale>.html from it, filling each placeholder from web/shared/i18n/ and web/i18n/, and
        turns index.html into the International page. See reconciler/UNIFY.md §5.2–5.3.
        Trunk directives: compile the Rust binary to WebAssembly (shrunk by wasm-opt in release builds),
-       bundle the shared theme of the triad and the application stylesheet, and copy the shared Apache settings for
+       bundle the shared theme of the triad, the application stylesheet, and the favicon, and copy the shared Apache settings for
        OVH next to index.html, together with the sample texts that the sample button fetches (they are not
        compiled into the WebAssembly module) and the shared script of the language links.
        The page lives in web/, one level below Cargo.toml, so the crate is named explicitly by `href`. -->
   <link data-trunk rel="rust" href="../Cargo.toml" data-bin="schik-wasm" data-wasm-opt="z">
   <link data-trunk rel="css" href="shared/triad.css">
   <link data-trunk rel="css" href="app.css">
+  <link data-trunk rel="icon" href="favicon.svg">
   <link data-trunk rel="copy-file" href="shared/.htaccess">
   <link data-trunk rel="copy-file" href="shared/i18n.js" data-target-path="shared">
   <link data-trunk rel="copy-file" href="static/test.txt">
@@ -135,6 +136,23 @@
   <div id="choice-menu" class="choice-menu" role="menu" hidden></div>
 
   <noscript>{{noscript}}</noscript>
+  <!-- About the tool (UNIFY §5.5, decision D14): static text in the page's language for readers, search engines, and
+       AI systems, which read the served HTML without running scripts. The example keeps the language of the texts
+       the tool processes; it differs by page, because each page runs only its own rules (tests/page.rs checks that
+       each pair is what ШиК produces there). -->
+  <section class="about" aria-labelledby="about-heading">
+    <h2 id="about-heading">{{about.heading}}</h2>
+    <p>{{about.1}}</p>
+    <p>{{about.2}}</p>
+    <p>{{about.3}}</p>
+    <p>{{about.4}}</p>
+    <h3>{{example.heading}}</h3>
+    <div class="example">
+      <figure><figcaption>{{example.before}}</figcaption><pre lang="{{example.lang}}">{{example.input}}</pre></figure>
+      <figure><figcaption>{{example.after}}</figcaption><pre lang="{{example.lang}}">{{example.output}}</pre></figure>
+    </div>
+  </section>
+
   <!-- Product, copyright, licence, and the build stamp that tools/shared/stamp-build.sh writes after each Trunk build.
        The product's two names stay in their own languages on every page. -->
   <footer class="app-footer">

@@ -29,7 +29,9 @@ Placeholders in the template:
   {{key}}        the catalogue string, HTML-escaped (valid in element content and in attribute values)
   {{@locale}}    the page's locale code, "int" for the International page (for <html data-locale>)
   {{@lang}}      the language of the interface (for <html lang>): the locale code, "en" for the International page
-  {{@head}}      content-language, canonical, and the five hreflang alternates (four locales and x-default)
+  {{@head}}      content-language, canonical, the five hreflang alternates (four locales and x-default), Open Graph,
+                 and the JSON-LD description of the application (UNIFY §5.5); the template keeps <title>, the
+                 description, and the favicon
   {{@locales}}   the language links with flags and names; the current page's link has aria-current
   {{@messages}}  the runtime catalogue
   {{@analytics}} Google Analytics (UNIFY §5.6): in release builds unless TRIAD_ANALYTICS=off, otherwise nothing
@@ -81,6 +83,13 @@ FLAGS[INTERNATIONAL] = (
     '<g fill="none" stroke="#fff" stroke-width="1.2"><circle cx="15" cy="10" r="7"/>'
     '<ellipse cx="15" cy="10" rx="3" ry="7"/><path d="M8 10h14M9.1 6.3h11.8M9.1 13.7h11.8M15 3v14"/></g></svg>')
 
+# Open Graph (UNIFY §5.5). og:locale needs a territory; the International page, English in interface, is en_GB. The
+# site name is the main site's title, the same in every locale. og:image waits for the owner's preview image.
+OG_LOCALES = {"ru": "ru_RU", "uk": "uk_UA", "en": "en_GB", "fr": "fr_FR", INTERNATIONAL: "en_GB"}
+OG_SITE_NAME = "Andreï V. Kostyrka’s web site"
+# The licence page that the footers link to, named in the JSON-LD as well.
+LICENCE_URL = "https://interoperable-europe.ec.europa.eu/collection/eupl"
+
 # {{key}} or {{@special}}: lower-case letters, digits, and . _ - in key names.
 PLACEHOLDER = re.compile(r"\{\{(@?[a-z0-9_.-]+)\}\}")
 PLURAL_FORMS = {"zero", "one", "two", "few", "many", "other"}
@@ -98,6 +107,7 @@ def main():
     template = (staging / "index.html").read_text("utf-8")
 
     catalogues = load_catalogues(site)
+    site = {**site, "version": cargo_version()}
     # The International page overwrites the template last: every page is rendered from the template read above.
     for locale in [*site["locales"], INTERNATIONAL]:
         page = render_page(template, site, catalogues, locale, analytics)
@@ -105,6 +115,14 @@ def main():
 
     written = ", ".join(page_name(site, locale) for locale in site["locales"])
     print(f"localise: wrote {written} and the International index.html; analytics {'on' if analytics else 'off'}")
+
+
+def cargo_version():
+    """The package version, read as stamp-build.sh reads it: the first `version = "…"` line of Cargo.toml."""
+    match = re.search(r'^version\s*=\s*"([^"]*)"', Path("Cargo.toml").read_text("utf-8"), re.MULTILINE)
+    if match is None:
+        raise BuildError("Cargo.toml has no version line")
+    return match[1]
 
 
 def page_name(site, locale):
@@ -185,7 +203,8 @@ def render_page(template, site, catalogues, locale, analytics):
         "@locale": locale,
         "@lang": language,
         "@head": "\n  ".join([f'<meta http-equiv="content-language" content="{language}">',
-                              f'<link rel="canonical" href="{page_url(site, locale)}">'] + alternates(site)),
+                              f'<link rel="canonical" href="{page_url(site, locale)}">', *alternates(site),
+                              *open_graph(site, table, locale), structured_data(site, catalogues, locale)]),
         "@locales": language_links(site, catalogues, locale),
         "@messages": runtime_messages(table),
         "@analytics": ANALYTICS if analytics else "",
@@ -213,6 +232,55 @@ def alternates(site):
              for locale in site["locales"]]
     lines.append(f'<link rel="alternate" hreflang="x-default" href="{page_url(site, INTERNATIONAL)}">')
     return lines
+
+
+def open_graph(site, table, locale):
+    """Link previews: the page's own title, description, and address, and its locale with the other three."""
+    own = OG_LOCALES[locale]
+    others = [OG_LOCALES[other] for other in site["locales"] if OG_LOCALES[other] != own]
+    properties = [("og:type", "website"), ("og:site_name", OG_SITE_NAME), ("og:title", table["title"]),
+                  ("og:description", table["description"]), ("og:url", page_url(site, locale)), ("og:locale", own),
+                  *(("og:locale:alternate", other) for other in others)]
+    return [f'<meta property="{name}" content="{html.escape(value)}">' for name, value in properties]
+
+
+def structured_data(site, catalogues, locale):
+    """The schema.org WebApplication of the page, as JSON-LD: the application in the page's language, its names in the
+    other locales, the authors in Latin script with their Cyrillic names (`footer.author`, and `footer.coauthor` if
+    the application has one), free of charge, under the EUPL. Parsed back before it is written."""
+    table = catalogues[locale]
+    names = []
+    for other in [*site["locales"], INTERNATIONAL]:
+        name = catalogues[other]["app.name"]
+        if name != table["app.name"] and name not in names:
+            names.append(name)
+    authors = []
+    for key in ("footer.author", "footer.coauthor"):
+        if key in table:
+            authors.append({"@type": "Person", "name": catalogues[INTERNATIONAL_LANGUAGE][key],
+                            "alternateName": catalogues["ru"][key] if "ru" in catalogues else table[key]})
+    data = {
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "name": table["app.name"],
+        "alternateName": names,
+        "description": table["description"],
+        "url": page_url(site, locale),
+        "inLanguage": INTERNATIONAL_LANGUAGE if locale == INTERNATIONAL else locale,
+        "applicationCategory": "UtilitiesApplication",
+        "operatingSystem": "Any",
+        "browserRequirements": "Requires JavaScript and WebAssembly.",
+        "isAccessibleForFree": True,
+        "offers": {"@type": "Offer", "price": "0", "priceCurrency": "EUR"},
+        "author": authors,
+        "license": LICENCE_URL,
+        "softwareVersion": site["version"],
+    }
+    text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    if json.loads(text) != data:
+        raise BuildError(f"{page_name(site, locale)}: the JSON-LD does not parse back")
+    # "</" is escaped so that no value can close the script element early.
+    return '<script type="application/ld+json">' + text.replace("</", "<\\/") + "</script>"
 
 
 def language_links(site, catalogues, current):

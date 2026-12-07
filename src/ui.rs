@@ -8,7 +8,7 @@ use crate::{
     engine::{self, Marked, html_escape, visible_spaces},
     formats::Format,
     rules::{ChangeClass, GROUPS, Kind, PRESETS, RULES},
-    settings::{Settings, SpaceMode},
+    settings::{Notice, Settings, SpaceMode},
 };
 use std::{
     cell::RefCell,
@@ -117,6 +117,17 @@ fn msg(key: &str, params: &[(&str, &str)]) -> String {
 /// caller passes them already escaped (or as deliberate markup, such as a bold count).
 fn msg_html(key: &str, params: &[(&str, &str)]) -> String {
     fill(html_escape(&lookup(key)), params)
+}
+
+/// A settings-file notice in the page's language (`msg.notice.<code>`), or its Russian text if the catalogue lacks it.
+fn notice_text(notice: &Notice) -> String {
+    let key = format!("notice.{}", notice.code);
+    let wording = lookup(&key);
+    if wording == key {
+        return notice.text.clone();
+    }
+    let params: Vec<(&str, &str)> = notice.params.iter().map(|(name, value)| (*name, value.as_str())).collect();
+    fill(wording, &params)
 }
 
 fn lookup(key: &str) -> String {
@@ -625,11 +636,11 @@ fn import_settings(event: Event) {
                 write_settings_to_dom(&settings);
                 STATE.with_borrow_mut(|st| st.settings = settings);
                 for warning in warnings {
-                    log(&msg("warning", &[("text", warning.as_str())]));
+                    log(&msg("warning", &[("text", notice_text(&warning).as_str())]));
                 }
                 log(&msg("settings-loaded", &[("file", file.name().as_str())]));
             }
-            Err(error) => log(&error),
+            Err(error) => log(&notice_text(&error)),
         }
     });
 }

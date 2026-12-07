@@ -224,8 +224,10 @@ impl Settings {
 
     /// Load JSON and merge it over the defaults: rules missing from the file keep their defaults, unknown rules and
     /// presets are reported as warnings. A file holding only a preset (no rules) applies that preset.
-    pub fn from_json(json: &str) -> Result<(Self, Vec<String>), String> {
-        let imported: Self = serde_json::from_str(json).map_err(|e| format!("Ошибка JSON: {e}"))?;
+    pub fn from_json(json: &str) -> Result<(Self, Vec<Notice>), Notice> {
+        let imported: Self = serde_json::from_str(json).map_err(|e| {
+            Notice::new("settings.invalid_json", vec![("error", e.to_string())], format!("Ошибка JSON: {e}"))
+        })?;
         let mut merged = Self::default();
         let mut warnings = Vec::new();
         merged.input_format = imported.input_format;
@@ -247,15 +249,40 @@ impl Settings {
         // Replace the default entry of every known rule by the imported one.
         for rule in imported.rules {
             for preset in rule.presets.iter().filter(|p| !PRESETS.iter().any(|k| k.id == p.as_str())) {
-                warnings.push(format!("Правило «{}»: неизвестная предустановка «{preset}»", rule.name));
+                let text = format!("Правило «{}»: неизвестная предустановка «{preset}»", rule.name);
+                let params = vec![("rule", rule.name.clone()), ("preset", preset.clone())];
+                warnings.push(Notice::new("settings.unknown_preset", params, text));
             }
             match merged.rules.iter_mut().find(|m| m.name == rule.name) {
                 Some(slot) => *slot = rule,
-                None => warnings.push(format!("Неизвестное правило «{}» пропущено", rule.name)),
+                None => {
+                    let text = format!("Неизвестное правило «{}» пропущено", rule.name);
+                    warnings.push(Notice::new("settings.unknown_rule", vec![("rule", rule.name.clone())], text));
+                }
             }
         }
         merged.preset = merged.matching_preset();
         Ok((merged, warnings))
+    }
+}
+
+/// A warning or error about a settings file: a stable code with its parameters, which the page words from its
+/// catalogue (`msg.notice.<code>`), and the Russian text, shown where the catalogue has no wording. Every code is
+/// listed in `NOTICE_CODES`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Notice {
+    pub code: &'static str,
+    pub params: Vec<(&'static str, String)>,
+    pub text: String,
+}
+
+/// Every notice code: `settings.invalid_json` (`error`, the parser's English message), `settings.unknown_preset`
+/// (`rule`, `preset`), and `settings.unknown_rule` (`rule`).
+pub const NOTICE_CODES: [&str; 3] = ["settings.invalid_json", "settings.unknown_preset", "settings.unknown_rule"];
+
+impl Notice {
+    fn new(code: &'static str, params: Vec<(&'static str, String)>, text: String) -> Self {
+        Self { code, params, text }
     }
 }
 
@@ -383,14 +410,22 @@ mod tests {
         let (s, warnings) = Settings::from_json(json).unwrap();
         assert!(!s.is_enabled("quotes"));
         assert_eq!(s.rule("quotes").unwrap().presets, vec!["mine".to_owned()]);
-        assert_eq!(warnings.len(), 2);
+        // Each warning carries its code and parameters (C3) beside the unchanged Russian text.
+        let codes: Vec<_> = warnings.iter().map(|w| (w.code, w.params.clone())).collect();
+        assert_eq!(codes, [
+            ("settings.unknown_preset", vec![("rule", "quotes".to_owned()), ("preset", "mine".to_owned())]),
+            ("settings.unknown_rule", vec![("rule", "bogus".to_owned())]),
+        ]);
+        assert_eq!(warnings[1].text, "Неизвестное правило «bogus» пропущено");
 
         let (s, _) = Settings::from_json(r#"{"preset":"spaces","output_format":"html"}"#).unwrap();
         assert_eq!(s.preset.as_deref(), Some("spaces"));
         assert_eq!(s.output_format, Format::Html);
         assert!(!s.is_enabled("quotes"));
 
-        assert!(Settings::from_json("{не json").is_err());
+        let error = Settings::from_json("{не json").unwrap_err();
+        assert_eq!((error.code, error.params[0].0), ("settings.invalid_json", "error"));
+        assert!(error.text.starts_with("Ошибка JSON: "));
     }
 
     #[test]
