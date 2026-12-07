@@ -106,11 +106,9 @@ fieldset { border: 1px solid var(--line); border-radius: var(--radius); }
 /* Language links written by tools/shared/localise.py: a flag and the language's own name; the current page's link
    is not underlined. The flags are decoration, framed so that white stripes stay visible on the dark ground. */
 .locales { display: flex; flex-wrap: wrap; gap: 0.2rem 0.9rem; font-size: 0.9rem; }
-.locales a, .entry-language a { display: inline-flex; align-items: center; gap: 0.4em; }
+.locales a { display: inline-flex; align-items: center; gap: 0.4em; }
 .locales a[aria-current="page"] { color: var(--fg); text-decoration: none; }
 .flag { flex: none; width: 1.5em; height: 1em; box-shadow: 0 0 0 1px var(--line); }
-/* The neutral entry at the bare address: one paragraph and one link per language. */
-.entry-language { max-width: 48rem; margin: 1.2rem 0; }
 
 .workspace {
   display: grid;

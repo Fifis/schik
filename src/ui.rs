@@ -154,6 +154,12 @@ fn write_format(name: &str, format: Format) {
     }
 }
 
+/// The interface locale of the page, which the generator writes into `<html data-locale>`: «ru», «uk», «en», «fr»,
+/// or «int» for the International page. A page without it (an ungenerated template) restricts no rule.
+fn page_locale() -> Option<String> {
+    doc().document_element().and_then(|root| root.get_attribute("data-locale"))
+}
+
 /// Copy the state of the radio buttons and checkboxes into the settings.
 fn read_settings_from_dom(settings: &mut Settings) {
     settings.input_format = read_format("input-format");
@@ -245,7 +251,12 @@ fn highlight_preset(active: Option<&str>) {
 /// shown in red alike), and a padlock a protecting rule.
 fn build_rule_list(settings: &Settings) {
     let mut html = String::new();
+    // A page shows only the rules serving its locale (see `rules::Scope`); a group left without rules is left out.
+    let served = |rule: &&crate::rules::Rule| settings.locale.as_deref().is_none_or(|locale| rule.scope.serves(locale));
     for group in GROUPS {
+        if !RULES.iter().filter(served).any(|r| r.group == group) {
+            continue;
+        }
         // The LaTeX syntax group has a master checkbox in its heading, which ticks or unticks all its rules.
         let master = group == crate::rules::G_LATEX_SYNTAX;
         if master {
@@ -261,7 +272,7 @@ fn build_rule_list(settings: &Settings) {
             }
             html.push_str("</div>");
         }
-        for rule in RULES.iter().filter(|r| r.group == group) {
+        for rule in RULES.iter().filter(served).filter(|r| r.group == group) {
             let badges: Vec<String> = settings
                 .rule(rule.id)
                 .map(|s| PRESETS.iter().filter(|p| s.presets.iter().any(|x| x == p.id)).map(|p| p.number.to_string()))
@@ -608,7 +619,8 @@ fn import_settings(event: Event) {
     spawn_local(async move {
         let text = JsFuture::from(file.text()).await.ok().and_then(|v| v.as_string()).unwrap_or_default();
         match Settings::from_json(&text) {
-            Ok((settings, warnings)) => {
+            Ok((mut settings, warnings)) => {
+                settings.locale = page_locale();
                 build_rule_list(&settings);
                 write_settings_to_dom(&settings);
                 STATE.with_borrow_mut(|st| st.settings = settings);
@@ -626,7 +638,8 @@ fn import_settings(event: Event) {
 
 /// Build the dynamic parts of the page and attach all handlers.
 pub fn start() {
-    STATE.with_borrow(|st| {
+    STATE.with_borrow_mut(|st| {
+        st.settings.locale = page_locale();
         build_rule_list(&st.settings);
         build_preset_buttons();
         write_settings_to_dom(&st.settings);

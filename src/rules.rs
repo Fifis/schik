@@ -86,6 +86,38 @@ pub enum Kind {
     ProtectWord,
 }
 
+/// The languages whose texts a rule serves. A rule of one language never runs on another's page; a script group
+/// covers the languages written in that script; an international rule (spaces, protections, dashes in ranges, the
+/// minus, mathematical signs) serves every page, the International one included. The four languages exclude one
+/// another, and so do the two scripts. A rule is classified by what its patterns and replacements assume, not by
+/// the language of its title: when in doubt it stays Russian, the only language whose rules have been written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    Russian,
+    Ukrainian,
+    English,
+    French,
+    Cyrillic,
+    Latin,
+    International,
+}
+
+impl Scope {
+    /// Whether the rule belongs on the page of an interface locale: «ru», «uk», «en», «fr», or «int» (the
+    /// International page, which keeps only the international rules).
+    pub fn serves(self, locale: &str) -> bool {
+        match self {
+            Scope::International => true,
+            Scope::Cyrillic => locale == "ru" || locale == "uk",
+            Scope::Latin => locale == "en" || locale == "fr",
+            Scope::Russian => locale == "ru",
+            Scope::Ukrainian => locale == "uk",
+            Scope::English => locale == "en",
+            Scope::French => locale == "fr",
+        }
+    }
+}
+
 /// Rules whose checkbox the page sets automatically from the input or output format; presets neither set nor compare
 /// them (the user may still tick or untick them by hand until the format changes again).
 pub const AUTO_RULES: [(&str, Auto); 12] = [
@@ -232,6 +264,8 @@ pub struct Rule {
     pub title: &'static str,
     pub class: ChangeClass,
     pub presets: &'static [&'static str],
+    /// The language pages on which the rule is offered and run (see `Scope`).
+    pub scope: Scope,
     pub kind: Kind,
     pub steps: Vec<Step>,
 }
@@ -338,6 +372,7 @@ fn build_rules() -> Vec<Rule> {
             id: "unpaired_environments", group: G_STRICT_FLAG, title: "Непарное окружение \\begin…\\end",
             hint: "подсветить \\begin{…} без своего \\end{…} и наоборот: «\\begin{itemize} … \\end{enumerate}».",
             class: Other, presets: STRICT_ONLY,
+            scope: Scope::International,
             kind: Kind::Flag,
             steps: vec![contextual(r"\\(?:begin|end)\{[^{}\n]*\}", unpaired_environment_checker)],
         },
@@ -353,6 +388,7 @@ fn build_rules() -> Vec<Rule> {
             // together. `\\([a-zA-Z]+)` is the command (group 1), `[ \t]+` the swallowed spaces, `(\p{L})` the
             // next letter (group 2). Offered: `{}` or a control space `\ `. Commands that print nothing (`\item`,
             // `\noindent`, font switches; see `SILENT_COMMANDS`) and a line break `\\` followed by a word are left alone.
+            scope: Scope::International,
             kind: Kind::Ambiguous,
             steps: vec![contextual(r"\\([a-zA-Z]+)[ \t]+(\p{L})", command_space_resolver)],
         },
@@ -364,6 +400,7 @@ fn build_rules() -> Vec<Rule> {
             // ChkTeX 16. The math switches are paired by `unclosed_math`: a formula still open at a blank line or at
             // the end of the text, a closing switch with nothing to close, and a switch inside a formula of another
             // kind are flagged. The regex only proposes the candidates; the scan decides.
+            scope: Scope::International,
             kind: Kind::Flag,
             steps: vec![contextual(r"\$\$|\$|\\[()\[\]]", unclosed_math_checker)],
         },
@@ -375,6 +412,7 @@ fn build_rules() -> Vec<Rule> {
             // ChkTeX 24. A space before `\label` or `\index` may let the word and its label or index entry fall on
             // different pages. `(\S)` is the character before (group 1), `[ \t]+` the spaces to remove, and the
             // command (group 2) ends at a word boundary, so that `\labelsep` is not taken for `\label`.
+            scope: Scope::International,
             kind: Kind::Ambiguous,
             steps: vec![contextual(r"(\S)[ \t]+(\\(?:label|index)\b)", space_removal_resolver)],
         },
@@ -385,6 +423,7 @@ fn build_rules() -> Vec<Rule> {
             class: Space, presets: FROM_PROOF,
             // ChkTeX 42. No space before `\footnote`, `\footnotemark`, or the italic correction `\/`: the mark would
             // stand apart from its word. The groups are as in `latex_space_before_label`.
+            scope: Scope::International,
             kind: Kind::Ambiguous,
             steps: vec![contextual(r"(\S)[ \t]+(\\(?:footnote|footnotemark)\b|\\/)", space_removal_resolver)],
         },
@@ -394,6 +433,7 @@ fn build_rules() -> Vec<Rule> {
             class: Other, presets: FROM_PROOF,
             // ChkTeX 45. `$$…$$` is plain TeX and spoils the vertical spacing in LaTeX. The formula (group 1) is
             // `(?:[^$\\]|\\[\s\S])*?`: lazily, any characters but a dollar or a backslash, or an escaped pair.
+            scope: Scope::International,
             kind: Kind::Ambiguous,
             steps: vec![contextual(r"\$\$((?:[^$\\]|\\[\s\S])*?)\$\$", display_dollars_resolver)],
         },
@@ -411,6 +451,7 @@ fn build_rules() -> Vec<Rule> {
             // overlap protected text and be skipped. Group 1 is a formula (see `latex_math_pattern`); escapes such
             // as `\$`, verbatim text, and comments are matched without group 1, which protects nothing but makes
             // the scanner step over them: a `$` inside `\verb|$|` or after `%` opens no formula.
+            scope: Scope::International,
             kind: Kind::ProtectWord,
             steps: vec![tpl(
                 &format!("{LATEX_ESCAPE}|{}|{LATEX_COMMENT}|({})", latex_verbatim_pattern(), latex_math_pattern()),
@@ -423,6 +464,7 @@ fn build_rules() -> Vec<Rule> {
             presets: NO_PRESET,
             // Strictly protected: the «%» opening a comment is no percent sign to put a thin space before. Group 1 is
             // the comment; an escape (`\%` is a percent sign) and verbatim text (`\verb|%|`) are stepped over.
+            scope: Scope::International,
             kind: Kind::Protect,
             steps: vec![tpl(&format!("{LATEX_ESCAPE}|{}|({LATEX_COMMENT})", latex_verbatim_pattern()), "")],
         },
@@ -433,6 +475,7 @@ fn build_rules() -> Vec<Rule> {
             presets: NO_PRESET,
             // Switched on automatically for LaTeX input; see `protect_latex_pattern` for the regex explained.
             // Protected as words: «рис. \ref{f1}» and «см. \url{…}» get their no-break space, «\verb|x| - y» its dash.
+            scope: Scope::International,
             kind: Kind::ProtectWord,
             steps: vec![tpl(&protect_latex_pattern(), "")],
         },
@@ -444,6 +487,7 @@ fn build_rules() -> Vec<Rule> {
             // A straight quote followed by a babel-russian shorthand: `"---`, `"--*`, `"--~`, or one of the single
             // characters , = ~ - | / ' < > `. Switched on automatically for LaTeX input, off for plain text and
             // HTML, where `"Привет",мир` is an ordinary quotation that needs a space after the comma.
+            scope: Scope::International,
             kind: Kind::Protect,
             steps: vec![tpl(r#""(?:---|--\*|--~|[,=~|/'<>`-])"#, "")],
         },
@@ -460,6 +504,7 @@ fn build_rules() -> Vec<Rule> {
             //   &(?:[a-zA-Z]+|#\d+|#[xX][0-9a-fA-F]+);   an entity left encoded by the import (&lt;, &gt;, &amp;).
             // The closing «>» of a tag stays outside the group and unprotected: no rule alters it, but the `quotes`
             // rule must be able to see it, so that the quote in `<b>"слово"</b>` opens a quotation.
+            scope: Scope::International,
             kind: Kind::Protect,
             steps: vec![tpl(
                 r"(<!--[\s\S]*?--|<(?:script|style|pre|code|kbd|samp|textarea)\b[^>]*>[\s\S]*?</(?:script|style|pre|code|kbd|samp|textarea)\s*|<[^>]*|&(?:[a-zA-Z]+|#\d+|#[xX][0-9a-fA-F]+);)>?",
@@ -471,6 +516,7 @@ fn build_rules() -> Vec<Rule> {
             hint: "не менять веб-адреса: «https://example.com/a--b», «www.site.ru/x - y» остаются как есть.",
             class: Other, presets: FROM_SPACES,
             // See `URL_PATTERN`: no rule may put a space after the «?» or a dash into the «-» of an address.
+            scope: Scope::International,
             kind: Kind::ProtectWord,
             steps: vec![tpl(URL_PATTERN, "")],
         },
@@ -481,6 +527,7 @@ fn build_rules() -> Vec<Rule> {
             class: Other, presets: FROM_PROOF,
             // No step of its own: the addresses protected by `protect_urls` are wrapped when the text is exported to
             // HTML or LaTeX (see `Marked::exported_runs`). Not for HTML input, whose links are already marked up.
+            scope: Scope::International,
             kind: Kind::Replace,
             steps: vec![],
         },
@@ -491,6 +538,7 @@ fn build_rules() -> Vec<Rule> {
             presets: NO_PRESET,
             // Every run of tabs is protected before the whitespace rules run: no rule may merge, trim, or replace it,
             // and a match that touches it is left alone («слово \tслово» keeps both its space and its tab).
+            scope: Scope::International,
             kind: Kind::Protect,
             steps: vec![flag(r"\t+")],
         },
@@ -502,6 +550,7 @@ fn build_rules() -> Vec<Rule> {
             // Any run of spaces containing a no-break (U+00A0), narrow no-break (U+202F), or thin (U+2009) space
             // becomes one ordinary space, so that the text is typographed from scratch. Off by default: a text that
             // has already been through a typographer keeps its refined spaces.
+            scope: Scope::International,
             kind: Kind::Replace,
             steps: vec![tpl(r"[ \t]*[\u{2009}\u{202F}\u{A0}][\u{2009}\u{202F}\u{A0} \t]*", " ")],
         },
@@ -511,6 +560,7 @@ fn build_rules() -> Vec<Rule> {
             presets: FROM_SPACES,
             // (?m) makes `^` and `$` match at every line break. A human text needs no indentation by spaces, so any
             // spaces, tabs, or special spaces at the start of a line go, and likewise at its end.
+            scope: Scope::International,
             kind: Kind::Replace,
             steps: vec![tpl(r"(?m)^[ \t\u{A0}\u{202F}\u{2009}]+", ""), tpl(r"(?m)[ \t\u{A0}\u{202F}\u{2009}]+$", "")],
         },
@@ -520,6 +570,7 @@ fn build_rules() -> Vec<Rule> {
             title: "Схлопнуть повторные пробелы и табуляции (не для текста, выровненного пробелами)", class: Space,
             presets: FROM_SPACES,
             // Any run of spaces and tabs (two or more characters, or a single tab) becomes one ordinary space.
+            scope: Scope::International,
             kind: Kind::Replace,
             steps: vec![tpl(r"[ \t]{2,}|\t", " ")],
         },
@@ -530,6 +581,7 @@ fn build_rules() -> Vec<Rule> {
             // \n                              the line break that ends a line of text;
             // (?:[ \t\u{A0}\u{202F}\u{2009}]*\n){2,}   two or more lines that are empty or hold only spaces.
             // One blank line is enough to separate paragraphs (LaTeX treats any number of them as one anyway).
+            scope: Scope::International,
             kind: Kind::Replace,
             steps: vec![tpl(r"\n(?:[ \t\u{A0}\u{202F}\u{2009}]*\n){2,}", "\n\n")],
         },
@@ -540,6 +592,7 @@ fn build_rules() -> Vec<Rule> {
             presets: FROM_PUNCT,
             // «е» or «Е» followed by a combining diaeresis (U+0308) or a spacing diaeresis «¨», and «и»/«И» followed by a
             // combining breve (U+0306), as left by decomposed (NFD) text from macOS or by a typist: one letter each.
+            scope: Scope::Cyrillic,
             kind: Kind::Replace,
             steps: vec![func(r"([еЕ])[\u{308}¨]|([иИ])\u{306}", compose_letter)],
         },
@@ -549,6 +602,7 @@ fn build_rules() -> Vec<Rule> {
             class: Other, presets: FROM_PROOF,
             // Soft hyphens inserted by word processors are removed everywhere; a «¬» (how editors display them, and how
             // they survive copying) only between two letters.
+            scope: Scope::International,
             kind: Kind::Replace,
             steps: vec![tpl(r"\u{AD}", ""), tpl(r"(\p{L})¬(\p{L})", "${1}${2}")],
         },
@@ -560,6 +614,7 @@ fn build_rules() -> Vec<Rule> {
             // A typo made with AltGr held down: the non-breaking space lands after the dash instead of before it.
             // `(\S)[ \t]+—\u{A0}` — a word, ordinary space(s), a dash, a non-breaking space. A dialogue dash at the
             // start of a line is legitimately followed by a non-breaking space and is therefore not touched.
+            scope: Scope::Cyrillic,
             kind: Kind::Replace,
             steps: vec![tpl(r"(\S)[ \t]+—\u{A0}", "${1}\u{A0}— ")],
         },
@@ -568,6 +623,7 @@ fn build_rules() -> Vec<Rule> {
             id: "ellipsis", group: G_SYMBOLS, title: "Многоточие «…» и пробел после него: «ушла…и» → «ушла… и»",
             hint: "заменить три точки на многоточие и добавить пробел после него: «ушла...и» → «ушла… и».",
             class: Punct, presets: FROM_PUNCT,
+            scope: Scope::Cyrillic,
             kind: Kind::Replace,
             steps: vec![
                 // «?...», «?…», «!....» → «?..», «!..»: after a question or exclamation mark come exactly two dots.
@@ -587,6 +643,7 @@ fn build_rules() -> Vec<Rule> {
             hint: "поставить дефис перед «нибудь»: «кто нибудь» → «кто-нибудь».",
             // A letter, then either a hyphen with optional spaces around it or plain spaces, then «нибудь» as a whole
             // word. «нибудь» is never a separate word, so the hyphen is always right.
+            scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![
                 // The Ukrainian-looking misspelling «-небудь» is corrected first, in both cases, keeping whatever
@@ -603,6 +660,7 @@ fn build_rules() -> Vec<Rule> {
             presets: FROM_PROOF,
             // A letter, spaces, and the particle «ка»/«кась»/«кася» as a whole word. «-де» is deliberately absent:
             // «Сирано де Бержерак» would suffer.
+            scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![tpl(r"(?i)(\p{L})[ \t]+(ка|кась|кася)\b", "${1}-${2}")],
         },
@@ -613,6 +671,7 @@ fn build_rules() -> Vec<Rule> {
             class: Dash, presets: STRICT_ONLY,
             // A letter, spaces, and «де» as a whole word. Ambiguous: the particle «-де» («он-де не виноват») and the
             // French particle in names look the same, so the user decides each time.
+            scope: Scope::Russian,
             kind: Kind::Ambiguous,
             steps: vec![tpl(r"(?i)(\p{L})[ \t]+(де)\b", "${1}-${2}")],
         },
@@ -624,6 +683,7 @@ fn build_rules() -> Vec<Rule> {
             // «кое»/«кой», a hyphen or spaces, the next word, and an optional hyphen after it. The function hyphenates
             // only before pronouns («кое-кто», «кой-куда»), ties prepositions with no-break spaces («кое с кем»,
             // «кое-о-чём» → «кое о чём»), and leaves everything else alone («на кой чёрт»).
+            scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![func(r"(?i)\b(кое|кой)(?:[ \t\u{A0}]*-[ \t\u{A0}]*|[ \t\u{A0}]+)(\p{L}+)(-)?", koe_replacement)],
         },
@@ -634,6 +694,7 @@ fn build_rules() -> Vec<Rule> {
             // An interrogative pronoun or adverb (see `PRONOUNS_TO_LIBO`), a hyphen with spaces on either side or
             // both, and «то»/«либо» as a whole word. Runs before `hyphen_to_dash`, which would otherwise turn
             // «как - то» into «как — то». Ambiguous: «Кто - то чудовище?» may be a dash typed as a hyphen.
+            scope: Scope::Russian,
             kind: Kind::Ambiguous,
             steps: vec![tpl(&format!(r"(?i)\b({PRONOUNS_TO_LIBO})[ \t]*-[ \t]*(то|либо)\b"), "${1}-${2}")],
         },
@@ -643,6 +704,7 @@ fn build_rules() -> Vec<Rule> {
             class: Dash, presets: STRICT_ONLY,
             // The same pronouns followed by «то»/«либо» after plain spaces. Ambiguous: «Кто то дивное чудовище?» is a
             // perfectly correct sentence without a hyphen, so every place is offered to the user.
+            scope: Scope::Russian,
             kind: Kind::Ambiguous,
             steps: vec![tpl(&format!(r"(?i)\b({PRONOUNS_TO_LIBO})[ \t]+(то|либо)\b"), "${1}-${2}")],
         },
@@ -655,6 +717,7 @@ fn build_rules() -> Vec<Rule> {
             // «из» as a whole word, then either a hyphen with optional spaces around it or plain spaces, then «за» or
             // «под» as a whole word. The compound prepositions are never written apart, and a spaced hyphen here must
             // be settled before `hyphen_to_dash` turns «из - за» into a dash.
+            scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![
                 tpl(r"(?i)\b(из)(?:[ \t]*[-–][ \t]*|[ \t]+)(за|под)\b", "${1}-${2}"),
@@ -669,6 +732,7 @@ fn build_rules() -> Vec<Rule> {
                 неразрывным пробелом.",
             title: "Однобокий дефис: «двух-\u{A0}и трёх…», «когда- то» → «когда-то»", class: Dash, presets: FROM_PROOF,
             // Runs before `hyphen_to_dash` and `orphan_hyphen`, so that the certain cases are settled first.
+            scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![
                 // 1. A hanging hyphen before «и», «или», «либо» («двух- и трёхколёсные») stays a hyphen and is tied
@@ -687,6 +751,7 @@ fn build_rules() -> Vec<Rule> {
             // after pronouns and nouns («он таки пришёл»). Verbs cannot be recognised by a regex, so the hyphen is
             // only added after the adverbs that form fixed compounds with «-таки», «всё» included in its spelling
             // without «ё» («все таки» is almost always «всё-таки» typed without the dots).
+            scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![
                 tpl(r"(?i)\b(всё|все|так|опять|довольно|прямо|вновь|снова|наконец)[ \t]+(таки)\b", "${1}-${2}"),
@@ -705,6 +770,7 @@ fn build_rules() -> Vec<Rule> {
             presets: FROM_PROOF,
             // A hyphen touching one word and separated from the other by spaces, after the certain cases above are
             // settled. Ambiguous: by default (CLAUDE.md) it is a dash, but it may be a hyphen with a typo.
+            scope: Scope::Russian,
             kind: Kind::Ambiguous,
             // Any dash-like character counts: hyphen, en dash, figure dash (U+2012), minus (U+2212).
             steps: vec![
@@ -718,6 +784,7 @@ fn build_rules() -> Vec<Rule> {
             class: Dash, presets: STRICT_ONLY,
             // «чёрно—белый», «что–то»: a dash-like character glued between two lower-case letters is most likely a
             // hyphen. A capital after it («Бойля—Мариотта») is a joint name and is not matched.
+            scope: Scope::Russian,
             kind: Kind::Ambiguous,
             steps: vec![tpl(r"([а-яё])[–‒—−]([а-яё])", "${1}-${2}")],
         },
@@ -731,6 +798,7 @@ fn build_rules() -> Vec<Rule> {
             // (MONTHS)\b                      another month.
             // The limits of a period are joined by an em dash without spaces, as in «Москва—Пекин». The rule runs
             // before `hyphen_to_dash`, which would otherwise turn «апрель - май» into a spaced dash.
+            scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![tpl(&format!(r"(?i)\b({MONTHS})[ \t\u{{A0}}]*[-–—‒][ \t\u{{A0}}]*({MONTHS})\b"), "${1}—${2}")],
         },
@@ -747,6 +815,7 @@ fn build_rules() -> Vec<Rule> {
             // (?:[ \t]*[-–—‒‑][ \t]*(\d{2,4}))?\b   an optional year after a hyphen or any dash, group 4.
             // See `gost_fix`: the parts are tied by no-break spaces, and the year follows a non-breaking hyphen
             // (U+2011), which no range rule takes for a dash and which LaTeX gets as `"~`.
+            scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![func(
                 r"\b(?i:гост)\b[ \t\u{A0}]*((?i:р)[ \t\u{A0}]+)?((?:ISO|ИСО|IEC|МЭК|EN)(?:/(?:IEC|МЭК))?[ \t\u{A0}]+)?(\d+(?:\.\d+)*)(?:[ \t]*[-–—‒‑][ \t]*(\d{2,4}))?\b",
@@ -762,6 +831,7 @@ fn build_rules() -> Vec<Rule> {
             // chosen by the author is kept; dashes inside become hyphens, spaces become no-break, and brackets
             // around the area code get spaces: «+7(495)123–45–67» → «+7 (495) 123-45-67», unbreakable.
             // Runs before the ranges, so that «555–35–35» is no range and «495 123» no thousands.
+            scope: Scope::Cyrillic,
             kind: Kind::Replace,
             steps: vec![
                 func(&phone_pattern(), phone_fix),
@@ -786,6 +856,7 @@ fn build_rules() -> Vec<Rule> {
             // ([ \t\u{A0}]*=)?   an optional equals sign after it, group 3.
             // Only an expression standing next to «=» is taken for arithmetic (see `minus_fix`); elsewhere «5-10» and
             // «5 - 10» stay ranges for `number_range` and `hyphen_to_dash`, which run later and never touch «−».
+            scope: Scope::International,
             kind: Kind::Replace,
             steps: vec![func(
                 r"(=[ \t\u{A0}]*)?(\d+(?:[.,]\d+)?(?:[ \t\u{A0}]*[-–—‒−+×*/:·][ \t\u{A0}]*\d+(?:[.,]\d+)?)+)([ \t\u{A0}]*=)?",
@@ -797,6 +868,7 @@ fn build_rules() -> Vec<Rule> {
             hint: "поставить короткое тире в диапазоне лет: «1991-1999» → «1991–1999».",
             presets: FROM_PUNCT,
             // Two four-digit numbers joined by a hyphen or any dash, with optional spaces: an en dash without spaces.
+            scope: Scope::International,
             kind: Kind::Replace,
             steps: vec![tpl(r"\b(\d{4})[ \t]*[-–—][ \t]*(\d{4})\b", "${1}–${2}")],
         },
@@ -808,6 +880,7 @@ fn build_rules() -> Vec<Rule> {
             // spaces, followed by «в.», «вв.», «вв» without its dot, «век…», or «столет…» (captured as group 3 with
             // its spaces), or by a glued «в» («XX-XXIв»), which cannot be the preposition. The trailing word is
             // required: without it «C - D» or «I - V» in an English text would be caught too.
+            scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![tpl(
                 r"\b([IVXLC]+)[ \t]*[-–—][ \t]*([IVXLC]+)([ \t\u{A0}]*(?:вв?\.|вв\b|век|столет)|в\b)",
@@ -823,6 +896,7 @@ fn build_rules() -> Vec<Rule> {
             // ($|[^\d\-])   an end or, again, neither a digit nor a hyphen.
             // The guards exclude chains such as phone numbers «555-35-35» and ISO dates «2024-12-05». The step is
             // repeated because the trailing guard character is consumed: «1-2,3-4» needs a second pass for «3-4».
+            scope: Scope::International,
             kind: Kind::Replace,
             steps: vec![
                 tpl(r"(^|[^\d\-])([1-9]\d*)-([1-9]\d*)($|[^\d\-])", "${1}${2}–${3}${4}"),
@@ -833,6 +907,7 @@ fn build_rules() -> Vec<Rule> {
             id: "hyphen_to_dash", group: G_SYMBOLS, title: "Дефис между пробелами → тире", class: Dash,
             hint: "конвертировать конструкции вроде « - » в « — »: «Москва - столица» → «Москва~— столица».",
             presets: FROM_PUNCT,
+            scope: Scope::Cyrillic,
             kind: Kind::Replace,
             steps: vec![
                 // A dash-like sign opening a line is a dialogue dash, followed by a no-break space: one to three
@@ -859,6 +934,7 @@ fn build_rules() -> Vec<Rule> {
             id: "symbols", group: G_SYMBOLS, title: "Символы: (c) и (с) ©, (r) ®, (tm) ™, +- и -+ ±", class: Other,
             hint: "заменить буквенные заменители символами: «(c)» → «©», «(r)» → «®», «(tm)» → «™», «+-» → «±».",
             presets: FROM_PROOF,
+            scope: Scope::International,
             kind: Kind::Replace,
             steps: vec![
                 // «(c)», the Cyrillic «(с)» typed by mistake, either case, with an optional space inside: «( c )».
@@ -882,6 +958,7 @@ fn build_rules() -> Vec<Rule> {
             // \){2,}|\({2,}               or a bare run of brackets, the Runet's «))» and «(((».
             // `smiley_remover` keeps the brackets a run may close (or open) on its line, «(см. (рис. 1))», and a face
             // glued to a letter, «Внимание:(см. ниже)». In mode 3 each place is only offered; in mode 4 see below.
+            scope: Scope::Russian,
             kind: Kind::Ambiguous,
             steps: vec![contextual(r"[ \t]*(?:[:;]-?(?:[()\[\]]+|[DРP]\b)|\){2,}|\({2,})", smiley_remover)],
         },
@@ -890,6 +967,7 @@ fn build_rules() -> Vec<Rule> {
             hint: "удалить смайлики без вопросов: «Привет :)» → «Привет», «Ура)))» → «Ура».",
             class: Other, presets: STRICT_ONLY,
             // The same pattern and the same decisions as `smileys_proposed`, applied at once.
+            scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![contextual(r"[ \t]*(?:[:;]-?(?:[()\[\]]+|[DРP]\b)|\){2,}|\({2,})", smiley_remover)],
         },
@@ -905,6 +983,7 @@ fn build_rules() -> Vec<Rule> {
             //                            so that the hexadecimal «0x1F» is no product either.
             // The sign becomes «×» between two narrow no-break spaces. The step runs twice, because the guard after
             // the right factor is consumed: «3x4x5» needs a second pass for «4x5».
+            scope: Scope::International,
             kind: Kind::Replace,
             steps: vec![
                 func(r"(^|[^\p{L}\d.,])(\d+(?:[.,]\d+)?)([ \t\u{A0}]*)([xхXХ*×])([ \t\u{A0}]*)(\d+(?:[.,]\d+)?)([^A-WYZa-wyz\d]|$)", multiplication),
@@ -917,6 +996,7 @@ fn build_rules() -> Vec<Rule> {
             class: Other, presets: FROM_PROOF,
             // A digit, optional spaces, an optional metric prefix (мк, м, с, д, к) and «м» (captured together as
             // group 1), an optional caret, and the power 2 or 3 standing alone (`\b` stops at «м23» and «м2а»).
+            scope: Scope::Cyrillic,
             kind: Kind::Replace,
             steps: vec![
                 tpl(r"(\d[ \t\u{A0}]*(?:мк|м|с|д|к)?м)\^?2\b", "${1}²"),
@@ -933,6 +1013,7 @@ fn build_rules() -> Vec<Rule> {
             // ([CcСсFf])\b               the scale as a whole word: the Latin «C», the Cyrillic «С» (a frequent slip),
             //                            or Fahrenheit. «45°» (an angle) has no letter and is not touched.
             // The replacement puts a narrow no-break space before «°» and the Latin capital after it.
+            scope: Scope::International,
             kind: Kind::Replace,
             steps: vec![func(r"(\d)[ \t\u{A0}\u{202F}]*°[ \t]*([CcСсFf])\b", degrees_replacement)],
         },
@@ -944,6 +1025,7 @@ fn build_rules() -> Vec<Rule> {
             // with a no-break space before it and an ordinary one after it, as in the original Python typographer.
             // ([^\s<>=!~])   the character before is no part of a longer operator («<=>», «==»);
             // ([^\s<>=])     nor is the character after. Formulae in LaTeX are protected and never reach this rule.
+            scope: Scope::International,
             kind: Kind::Replace,
             steps: vec![
                 tpl(r"([^\s<>=!~])[ \t]*<=[ \t]*([^\s<>=])", "${1}\u{A0}≤ ${2}"),
@@ -962,6 +1044,7 @@ fn build_rules() -> Vec<Rule> {
             presets: FROM_PROOF,
             // (?m)^\*[ \t]+   an asterisk opening a line and followed by a space; «**жирный**» and a footnote
             // «слово*» are not matched.
+            scope: Scope::International,
             kind: Kind::Replace,
             steps: vec![tpl(r"(?m)^\*[ \t]+", "• ")],
         },
@@ -969,6 +1052,7 @@ fn build_rules() -> Vec<Rule> {
             id: "primes", group: G_SYMBOLS, title: "Штрихи после чисел: «12''» → «12″», «5'30''» → «5′30″»", class: Other,
             hint: "заменить кавычки после чисел штрихами: «12''» → «12″», «5'30''» → «5′30″».",
             presets: FROM_PROOF,
+            scope: Scope::International,
             kind: Kind::Replace,
             steps: vec![
                 // (\d)''   two apostrophes after a digit: a double prime (inches, seconds). `double_prime_replacer`
@@ -985,6 +1069,7 @@ fn build_rules() -> Vec<Rule> {
             // (\d{1,2})/(\d{1,2})   a numerator and a denominator; `fraction_replacer` takes only those with a Unicode
             // vulgar fraction (½ ⅓ ⅔ ¼ ¾ ⅕ ⅖ ⅗ ⅘ ⅙ ⅚ ⅐ ⅛ ⅜ ⅝ ⅞ ⅑ ⅒) standing on their own: not in «1/2/2024», «11/2»,
             // «1,1/2», or «1/2.5».
+            scope: Scope::International,
             kind: Kind::Replace,
             steps: vec![contextual(r"(\d{1,2})/(\d{1,2})", fraction_replacer)],
         },
@@ -1002,6 +1087,7 @@ fn build_rules() -> Vec<Rule> {
             //   `([`'’‘”])`                      group 4: the closing mark.
             // The replacer refuses a plain ``…'' pair (that is `english_quotes`), a quotation ending in a space, and
             // a closing mark glued to a letter; it chooses «…» or, inside guillemets, „…“.
+            scope: Scope::Russian,
             kind: Kind::Ambiguous,
             steps: vec![contextual(
                 r"(^|[\s(\[«„“—\u{E000}\u{E001}])([`'‘‚\u{E008}])((?:[^\s`'‘’‚\u{E008}”]|['’]\p{L})(?:[^`'‘’‚\u{E008}”\n]|['’]\p{L})*)([`'’‘”])",
@@ -1013,6 +1099,7 @@ fn build_rules() -> Vec<Rule> {
             hint: "заменить машинописный апостроф типографским: «д'Артаньян» → «д’Артаньян», «Bill's» → «Bill’s».",
             // Only the letter before the apostrophe is captured, so that «rock'n'roll» is fixed in one pass: a
             // pattern capturing the letter after it too would swallow the «n» and miss the second apostrophe.
+            scope: Scope::International,
             kind: Kind::Replace,
             steps: vec![
                 tpl(r"(\p{L})'", "${1}’"),
@@ -1029,6 +1116,7 @@ fn build_rules() -> Vec<Rule> {
             // `formats::QUOTE_TEX_OPEN`), any text without other quotes or a line break, and a closing ” (which is
             // also what the TeX `''` is decoded to). The pair becomes straight quotes, and the `quotes` rule right
             // after it chooses «» or „“ by the nesting depth.
+            scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![tpl(r#"[“”\u{E008}]([^“”„"«»\u{E008}\n]*)”"#, r#""${1}""#)],
         },
@@ -1039,6 +1127,7 @@ fn build_rules() -> Vec<Rule> {
             presets: FROM_PUNCT,
             // Every straight quote; the replacer weighs all quotes of its line at once (see `quotes_resolver`) and
             // replaces them only if the line resolves unambiguously. The others are left to `quotes_unresolved`.
+            scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![contextual(r#"""#, quotes_resolver)],
         },
@@ -1049,6 +1138,7 @@ fn build_rules() -> Vec<Rule> {
             // Every typographic quote; the paragraph is weighed as a whole by `relevel_quote_paragraph`, and the
             // quotes at the wrong level are replaced, provided the paragraph balances. After `quotes`, so that the
             // straight quotes it resolved count too.
+            scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![contextual(r"[«»„“]", quote_levels_resolver)],
         },
@@ -1062,6 +1152,7 @@ fn build_rules() -> Vec<Rule> {
             //   (?P<pre>^|[\s(\[«„/—–>-])?" a straight quote; after a line start, a space, an opening bracket, a
             //                               dash, or the end of an HTML tag it opens a quotation, otherwise closes;
             //   (?P<open>[«„]), (?P<close>[»“])   existing typographic quotes, counted to keep the depth right.
+            scope: Scope::Russian,
             kind: Kind::Ambiguous,
             steps: vec![stateful(r#"(?m)(?P<pre>^|[\s(\[«„/—–>-])?"|(?P<open>[«„])|(?P<close>[»“])"#, quotes_replacer)],
         },
@@ -1070,6 +1161,7 @@ fn build_rules() -> Vec<Rule> {
             hint: "поставить пробел перед открывающей скобкой и кавычкой и после закрывающей: «оценка«отл.»» → \
                 «оценка «отл.»».",
             class: Space, presets: FROM_PUNCT,
+            scope: Scope::Cyrillic,
             kind: Kind::Replace,
             steps: vec![
                 // A letter or digit glued to an opening guillemet or low quote, and a closing guillemet glued to a
@@ -1101,6 +1193,7 @@ fn build_rules() -> Vec<Rule> {
             // A word (or a digit), a full stop, closing quotes, and possibly a full stop already after them. In Russian
             // the full stop goes after the closing quote. The function keeps abbreviations such as «т. д.» and «др.»,
             // whose dot belongs to the word.
+            scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![func(r"(\p{L}+|\d)\.([»“]+)\.?", period_quote_replacement)],
         },
@@ -1108,6 +1201,7 @@ fn build_rules() -> Vec<Rule> {
             id: "dedupe_punct", group: G_PUNCT, title: "Удвоенные «,,», «;;», «::» и «?», «!», «…» по обе стороны кавычки",
             hint: "убрать повторённые знаки: «,,» → «,», «;;» → «;» и «?», «!», «…» по обе стороны кавычки.",
             class: Punct, presets: FROM_PUNCT,
+            scope: Scope::Cyrillic,
             kind: Kind::Replace,
             steps: vec![
                 tpl(r",{2,}", ","),
@@ -1131,6 +1225,7 @@ fn build_rules() -> Vec<Rule> {
             // (\p{L}{3,})[ \t]*&[ \t]*(\p{L}{3,})   three or more letters on either side of the ampersand, so that
             //                                       «AT&T» and «M&M’s» keep their glued form;
             // ([^;\p{L}]|$)                         and no «;» after them: «&nbsp;» in a plain text is an entity.
+            scope: Scope::International,
             kind: Kind::Replace,
             steps: vec![tpl(r"(?m)(\p{L}{3,})[ \t]*&[ \t]*(\p{L}{3,})([^;\p{L}]|$)", "${1} & ${2}${3}")],
         },
@@ -1138,6 +1233,7 @@ fn build_rules() -> Vec<Rule> {
             id: "space_before_punct", group: G_PUNCT, title: "Убрать пробелы перед знаками и внутри скобок",
             hint: "убрать пробелы перед знаками препинания и внутри скобок: «слово , ( так )» → «слово, (так)».",
             class: Space, presets: FROM_PUNCT,
+            scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![
                 // Spaces before a comma, full stop, semicolon, colon, !, ?, ellipsis, or a closing bracket/quote.
@@ -1150,6 +1246,7 @@ fn build_rules() -> Vec<Rule> {
             id: "space_after_punct", group: G_PUNCT, title: "Добавить пробел после знаков препинания", class: Space,
             hint: "добавить пробел после знака препинания: «слово,слово» → «слово, слово».",
             presets: FROM_PUNCT,
+            scope: Scope::Cyrillic,
             kind: Kind::Replace,
             steps: vec![
                 // A comma, semicolon, !, or ? glued to a Cyrillic letter: «"Привет",мир» → «"Привет", мир». Latin
@@ -1171,6 +1268,7 @@ fn build_rules() -> Vec<Rule> {
             id: "percent_thin_space", group: G_PUNCT, title: "Тонкий неразрывный пробел перед «%»: «69\u{202F}%»",
             hint: "поставить узкий неразрывный пробел перед «%»: «69%» → «69\\,%».",
             class: Space, presets: FROM_SPACES,
+            scope: Scope::Cyrillic,
             kind: Kind::Replace,
             steps: vec![
                 // A digit, any ordinary or no-break spaces (possibly none), and «%».
@@ -1188,6 +1286,7 @@ fn build_rules() -> Vec<Rule> {
             presets: FROM_PROOF,
             // A digit, an optional hyphen, an optional consonant from the stem, the ending, and a word boundary.
             // The endings follow Zaliznyak's declension types; each pair maps a full ending to its short form.
+            scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![
                 // Type 1a: 1, 4, 1000 (первый, четвёртый, тысячный).
@@ -1237,6 +1336,7 @@ fn build_rules() -> Vec<Rule> {
             id: "third_blunders", group: G_PROOF, title: "«третия», «третею», «третеей» → «третья», «третью», «третьей»",
             hint: "исправить формы слова «третий»: «третия» → «третья», «третею» → «третью».",
             class: Word, presets: FROM_PROOF,
+            scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![
                 // «трет» without the soft sign, a wrong «е» or «и», and an ending of «третий»: the soft sign replaces
@@ -1252,6 +1352,7 @@ fn build_rules() -> Vec<Rule> {
             id: "abbreviation_dots", group: G_PROOF, title: "Точки в сокращениях: «шт.», но «млн», «млрд»",
             hint: "поставить или убрать точки в сокращениях: «5 шт» → «5 шт.», «3 млн.» → «3 млн».",
             class: Word, presets: FROM_PROOF,
+            scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![
                 // «шт» not preceded or followed by a Cyrillic letter (or followed by a dot) receives its dot.
@@ -1268,6 +1369,7 @@ fn build_rules() -> Vec<Rule> {
                 у диапазона — множественное число: «2019–2021 г.» → «2019–2021~гг.».",
             class: Punct, presets: FROM_PUNCT,
             // Runs after `year_range` and `roman_range`, which have already put the en dashes into the ranges.
+            scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![
                 // A number and a glued «г.г.» → «гг.»; a Roman numeral and «в.в.» → «вв.». Only the glued pair: in
@@ -1296,6 +1398,7 @@ fn build_rules() -> Vec<Rule> {
             // (до[ \t\u{A0}]+)?                       an optional «до», group 3;
             // н\.?[ \t\u{A0}\u{202F}]*э\b\.?         «н. э.» written in any way: «н.э», «нэ», «н. э», «нэ.».
             // The number in front keeps any other «нэ» out. See `era_fix` for the spaces of the result.
+            scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![func(
                 r"(\d+(?:-[а-яё]{1,3})?|\b[IVXLC]+)[ \t\u{A0}]*(?:(гг?|вв?)\.?[ \t\u{A0}]*)?(до[ \t\u{A0}]+)?н\.?[ \t\u{A0}\u{202F}]*э\b\.?",
@@ -1309,6 +1412,7 @@ fn build_rules() -> Vec<Rule> {
             hint: "исправить денежные сокращения: «45тыс.долл.» → «45тыс.~долл.», «млн.евро» → «млн~евро», \
                 «3,65уе» → «3,65~у.\\,е.».",
             class: Punct, presets: FROM_PUNCT,
+            scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![
                 // (^|[^\p{L}])   no letter before the multiplier (put back). Not `\b`: in «45тыс.» a digit and a letter
@@ -1339,6 +1443,7 @@ fn build_rules() -> Vec<Rule> {
             hint: "починить сокращения: «и тд.» → «и т.\\,д.», «и т.п..» → «и т.\\,п.», «в тч.» → «в т.\\,ч.», \
                 «и др» → «и др.».",
             class: Punct, presets: FROM_PUNCT,
+            scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![
                 // ([иИ][ \t\u{A0}]+)   «и» and its space (kept as it is), group 1;
@@ -1357,12 +1462,14 @@ fn build_rules() -> Vec<Rule> {
             presets: STRICT_ONLY,
             // A letter, digit, or one of «,;:)»» and spaces before the word: the word is inside a sentence, where the
             // dictionary spelling is lower-case. After a full stop or at a line start the capital stays.
+            scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![tpl(r"([\p{L}\d,;:)»][ \t\u{A0}]+)Интернет", "${1}интернет")],
         },
         Rule {
             id: "navernoe", group: G_PROOF, title: "«наверное» → «наверно»", class: Word, presets: STRICT_ONLY,
             hint: "заменить «наверное» на «наверно».",
+            scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![tpl(r"\b([Нн])аверное\b", "${1}аверно")],
         },
@@ -1370,6 +1477,7 @@ fn build_rules() -> Vec<Rule> {
             id: "rubles", group: G_PROOF, title: "«5 р.» → «5\u{A0}руб.»", class: Word, presets: STRICT_ONLY,
             hint: "заменить «р.» после числа на «руб.»: «5 р.» → «5~руб.».",
             // Only after a number: «р. Волга» is a river.
+            scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![tpl(r"(\d)[ \t\u{A0}]*р\.", "${1}\u{A0}руб.")],
         },
@@ -1384,6 +1492,7 @@ fn build_rules() -> Vec<Rule> {
             // (?:[ \t\u{A0}]+(тыс\.|млн\b|млрд\b|трлн\b))?   an optional multiplier, which stays with the number;
             // ($|[^\d.,]|[.,](?:[^\d]|$))   and then no more digits: «$1,000,000» (American groups) is left alone.
             // Russian reads «двести долларов», so the sign follows the number, tied to it by a no-break space.
+            scope: Scope::Russian,
             kind: Kind::Replace,
             // The tail guard may swallow the «, » before the next amount, so the step runs twice: «$1, $2».
             steps: vec![func(r"(^|[^\p{L}\d])([$€£¥₽₴₸₹₩₪₺₼₾₿¢₱₫₦₮])[ \t\u{A0}\u{202F}]?(\d+(?:[ \u{A0}\u{202F}]\d{3})*(?:[.,]\d+)?)(?:[ \t\u{A0}]+(тыс\.|млн\b|млрд\b|трлн\b))?($|[^\d.,]|[.,](?:[^\d]|$))", currency_replacement), func(r"(^|[^\p{L}\d])([$€£¥₽₴₸₹₩₪₺₼₾₿¢₱₫₦₮])[ \t\u{A0}\u{202F}]?(\d+(?:[ \u{A0}\u{202F}]\d{3})*(?:[.,]\d+)?)(?:[ \t\u{A0}]+(тыс\.|млн\b|млрд\b|трлн\b))?($|[^\d.,]|[.,](?:[^\d]|$))", currency_replacement)],
@@ -1396,6 +1505,7 @@ fn build_rules() -> Vec<Rule> {
             // The real one-letter words «а, в, и, к, о, с, у, я» and the vowel-extended prepositions «во», «со», «ко»,
             // «об», «обо», as whole words in any case, followed by spaces. Particles «б», «ж» are not here: they
             // attach to the previous word (see `nbsp_particles`).
+            scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![tpl(r"(?i)\b(а|в|и|к|о|с|у|я|во|со|ко|об|обо)[ \t]+", "${1}\u{A0}")],
         },
@@ -1403,6 +1513,7 @@ fn build_rules() -> Vec<Rule> {
             id: "nbsp_prepositions", group: G_NBSP, title: "Привязка предлогов к словам и числам: на, до, за, по, от, из, но…",
             hint: "поставить неразрывный пробел после коротких предлогов: «на столе» → «на~столе», «до 5» → «до~5».",
             class: Space, presets: FROM_SPACES,
+            scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![
                 // A short preposition or conjunction as a whole word in any case, then spaces. The alternatives are
@@ -1427,6 +1538,7 @@ fn build_rules() -> Vec<Rule> {
             // [ \t]+                           the spaces after it, which become one no-break space.
             // The guard character is consumed, so in «что он сказал» the first pass ties «что» and leaves «он»
             // without its guard; the second, identical step ties it.
+            scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![tpl(r"(?i)(^|[^\p{L}\-\u{2011}\u{E006}])(вне|ото|подо|пред|предо|безо|меж|между|перед|передо|около|через|сквозь|близ|вместо|кроме|ради|среди|чрез|по-над|по-за|или|как|что|ну|уж|нет|ты|вы|мы|он|она|оно|они)[ \t]+", "${1}${2}\u{A0}"), tpl(r"(?i)(^|[^\p{L}\-\u{2011}\u{E006}])(вне|ото|подо|пред|предо|безо|меж|между|перед|передо|около|через|сквозь|близ|вместо|кроме|ради|среди|чрез|по-над|по-за|или|как|что|ну|уж|нет|ты|вы|мы|он|она|оно|они)[ \t]+", "${1}${2}\u{A0}")],
         },
@@ -1434,6 +1546,7 @@ fn build_rules() -> Vec<Rule> {
             id: "nbsp_ne_ni", group: G_NBSP, title: "Привязать «не», «ни» к следующему слову", class: Space,
             hint: "привязать «не» и «ни» к следующему слову: «не знаю» → «не~знаю».",
             presets: FROM_SPACES,
+            scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![tpl(r"(?i)\b(не|ни)[ \t]+", "${1}\u{A0}")],
         },
@@ -1443,6 +1556,7 @@ fn build_rules() -> Vec<Rule> {
             class: Space, presets: FROM_SPACES,
             // A letter or digit, spaces, the particle as a whole word: the particle is attached to the word before
             // it. A hyphenated particle («он-то») has no space and is not matched.
+            scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![tpl(r"([\p{L}\d])[ \t]+((?i:бы|б|ли|ль|же|ж))\b", "${1}\u{A0}${2}")],
         },
@@ -1450,6 +1564,7 @@ fn build_rules() -> Vec<Rule> {
             id: "nbsp_dash", group: G_NBSP, title: "Неразрывный пробел перед тире", class: Space, presets: FROM_SPACES,
             hint: "поставить неразрывный пробел перед тире, чтобы оно не начинало строку: «Москва — столица» → \
                 «Москва~— столица».",
+            scope: Scope::International,
             kind: Kind::Replace,
             steps: vec![
                 // A non-space, ordinary spaces, an em dash: the space before the dash becomes non-breaking.
@@ -1462,6 +1577,7 @@ fn build_rules() -> Vec<Rule> {
             id: "nbsp_initials", group: G_NBSP, title: "Инициалы: «А.\u{202F}С.\u{202F}Пушкин», «Пушкин\u{A0}А.\u{202F}С.»",
             hint: "соединить инициалы и фамилию: «А. С. Пушкин» → «А.\\,С.~Пушкин».",
             class: Space, presets: FROM_SPACES,
+            scope: Scope::Cyrillic,
             kind: Kind::Replace,
             steps: vec![
                 // «А. С. Пушкин»: two narrow no-break spaces. `[ \t]*` also accepts «А.С.Пушкин» without spaces.
@@ -1485,6 +1601,7 @@ fn build_rules() -> Vec<Rule> {
             //                           end, a character that is no digit, space, or hyphen, or a space followed by
             //                           no digit. So «495 123 45 67» (a phone) and «5 100-метровых» are left alone.
             // The spaces between the groups become narrow no-break spaces; see `spaced_numbers` for the doubtful rest.
+            scope: Scope::Cyrillic,
             kind: Kind::Replace,
             steps: vec![func(
                 r"(^|[^\d\p{L}.,+\-])(\d{1,3})((?:[ \t\u{A0}\u{2009}\u{202F}]\d{3})+)($|[^\d \t\u{A0}\u{2009}\u{202F}\-]|[ \t\u{A0}\u{2009}\u{202F}](?:[^\d]|$))",
@@ -1497,6 +1614,7 @@ fn build_rules() -> Vec<Rule> {
             hint: "отделить единицу измерения от числа неразрывным пробелом: «25мм» → «25~мм», «4м³» → «4~м³», \
                 «300dpi» → «300~dpi», «45вт» → «45~Вт», «12,1в» → «12,1~В».",
             class: Space, presets: FROM_PUNCT,
+            scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![
                 // (\d)     the last digit of a number;
@@ -1531,6 +1649,7 @@ fn build_rules() -> Vec<Rule> {
             // tried in order and the closing `\b` makes the engine back off until a whole word matches, so «мм»,
             // «мкм», «кВт», and «ГБ» all decompose correctly. Only existing spaces are replaced: inserting a space
             // into «10Б» would spoil a school class name.
+            scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![
                 // «5 кв. м», «10 куб. см»: the number, the abbreviation, and the unit are tied together.
@@ -1550,6 +1669,7 @@ fn build_rules() -> Vec<Rule> {
             // A digit, optional spaces, and a word beginning with «раз», «млн», «млрд», «трлн», «тыс», «коп», «руб»,
             // «шт», «долл», «евро», «грн»: «45долл.» → «45 долл.».
             // No closing `\b` on purpose: «5 рублей», «2 тысячи», «3 раза» are tied as well.
+            scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![tpl(r"(\d)[ \t]*((?i:раз|млн|млрд|трлн|тыс|коп|руб|шт|долл|евро|грн))", "${1}\u{A0}${2}")],
         },
@@ -1558,6 +1678,7 @@ fn build_rules() -> Vec<Rule> {
             hint: "привязать знак валюты к числу: «300 $» → «300~$», «5 €» → «5~€».",
             presets: FROM_SPACES,
             // A digit, optional spaces, a currency sign: one no-break space between them.
+            scope: Scope::International,
             kind: Kind::Replace,
             steps: vec![tpl(r"(\d)[ \t]*([$€£¥₽₴₸₹₩₪₺₼₾₿¢₱₫₦₮])", "${1}\u{A0}${2}")],
         },
@@ -1568,6 +1689,7 @@ fn build_rules() -> Vec<Rule> {
             // A number and «руб.», after `nbsp_number_words` has tied them, so that only «руб.» and «₽» differ.
             // Optional and off in every preset. With LaTeX output each place is only offered
             // (see `AMBIGUOUS_IN_LATEX`), because «₽» needs a font or package that has it.
+            scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![tpl(r"(\d)[ \t\u{A0}]*руб\.", "${1}\u{A0}₽")],
         },
@@ -1576,6 +1698,7 @@ fn build_rules() -> Vec<Rule> {
             id: "nbsp_dates", group: G_NBSP, title: "Даты: «1999\u{A0}года», «1990–1999\u{A0}гг.», «XIX\u{A0}в.»",
             hint: "привязать «год», «г.», «в.» к числу: «1999 года» → «1999~года», «XIX в.» → «XIX~в.».",
             class: Space, presets: FROM_SPACES,
+            scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![
                 // A digit and «год» in any form: «года», «году», «годом», «годах» (longer endings tried first).
@@ -1590,6 +1713,7 @@ fn build_rules() -> Vec<Rule> {
             id: "nbsp_abbreviations", group: G_NBSP, title: "Сокращения: «т.\u{202F}е.», «до\u{A0}н.\u{202F}э.», «с.\u{202F}г.»",
             hint: "соединить части сокращений: «т. е.» → «т.\\,е.», «до н. э.» → «до~н.\\,э.», «P.S.» → «P.\\,S.».",
             class: Space, presets: FROM_SPACES,
+            scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![
                 // «т. е.», «т. д.», «т. п.», «т. к.», «т. н.», «т. ч.» — joined by a narrow no-break space.
@@ -1615,6 +1739,7 @@ fn build_rules() -> Vec<Rule> {
             id: "nbsp_addresses", group: G_NBSP, title: "Адреса: «ул.\u{A0}Ленина», «д.\u{A0}5», «корп.\u{A0}2», «оф.\u{A0}3»",
             hint: "привязать адресные сокращения: «ул. Ленина» → «ул.~Ленина», «д. 5» → «д.~5».",
             class: Space, presets: FROM_SPACES,
+            scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![
                 // «ул.» is tied to whatever follows it on the line.
@@ -1636,6 +1761,7 @@ fn build_rules() -> Vec<Rule> {
             // \b(ООО|ОАО|…|НИИ)   an abbreviation of a form of ownership (or of a research institute) as a whole word;
             // [ \t]+               the spaces after it;
             // (["«„“A-ZА-ЯЁ])      the name, opening with a quotation mark or a capital.
+            scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![tpl(
                 r#"\b(ООО|ОАО|ЗАО|ПАО|НАО|АО|ИП|ЧП|ТОО|ОДО|АНО|НКО|ГУП|МУП|ФГУП|ГБУ|МБУ|НИИ)[ \t]+(["«„“A-ZА-ЯЁ])"#,
@@ -1646,6 +1772,7 @@ fn build_rules() -> Vec<Rule> {
             id: "nbsp_numero_signs", group: G_NBSP, title: "Привязка знаков «№», «#», «§» к числу узким неразрывным пробелом",
             hint: "привязать «№», «#», «§» к числу: «№ 5» → «№\\,5», «§ 3» → «§\\,3», «§IV» → «§\\,IV».",
             class: Space, presets: FROM_SPACES,
+            scope: Scope::Cyrillic,
             kind: Kind::Replace,
             steps: vec![
                 // ([№§])[ \t\u{A0}]*(\d)   the numero or section sign, any spaces (or none), and a digit: «№5», «§ 3».
@@ -1666,6 +1793,7 @@ fn build_rules() -> Vec<Rule> {
             // ([ \t\u{A0}\u{202F}]*\d)   whatever spaces follow, and a digit, both kept as they are.
             // Only the sign changes, so the place to decide is the bare «#»; the space is the business of
             // `nbsp_numero_signs`, which runs just before. Always asked: «#1» may be a hashtag or a rank in a list.
+            scope: Scope::Cyrillic,
             kind: Kind::Ambiguous,
             steps: vec![tpl(r"([ \t\u{A0}(«„])#([ \t\u{A0}\u{202F}]*\d)", "${1}№${2}")],
         },
@@ -1674,6 +1802,7 @@ fn build_rules() -> Vec<Rule> {
             hint: "привязать ссылку к слову перед ней: «см. выше» → «см.~выше», «рис. 3» → «рис.~3», «рис. \\ref{f1}» \
                 → «рис.~\\ref{f1}».",
             class: Space, presets: FROM_SPACES,
+            scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![
                 // References followed by a number or a LaTeX command: «рис. 3», «с. 15», «табл. \ref{t1}».
@@ -1713,6 +1842,7 @@ fn build_rules() -> Vec<Rule> {
             // a special space and a length of two: ordinary spaces first and then a special one, or a special one
             // and then anything. The strongest space stays (see `strongest_space`). Runs after every rule that places
             // no-break spaces, so that their combinations with the spaces of the source are caught as well.
+            scope: Scope::International,
             kind: Kind::Replace,
             steps: vec![func(
                 r"[ \t]+[\u{A0}\u{202F}\u{2009}][ \t\u{A0}\u{202F}\u{2009}]*|[\u{A0}\u{202F}\u{2009}][ \t\u{A0}\u{202F}\u{2009}]+",
@@ -1724,6 +1854,7 @@ fn build_rules() -> Vec<Rule> {
             hint: "спросить, не многоточие ли две точки или «.?»: «Ну..» → «Ну…», «Что.?» → «Что?..».",
             // From preset 3 on: two dots are always doubtful, so the place is marked red and offered, never fixed.
             presets: FROM_PROOF,
+            scope: Scope::Cyrillic,
             kind: Kind::Ambiguous,
             steps: vec![
                 // Exactly two dots after anything but «?», «!», a dot, or a space: an ellipsis with a dot missing, or a
@@ -1738,6 +1869,7 @@ fn build_rules() -> Vec<Rule> {
             hint: "предложить внести «?» или «!» внутрь кавычек: «Он спросил «Кто там»?» → «Он спросил «Кто там?»».",
             presets: STRICT_ONLY,
             // «Ты читал «Войну и мир»?» is right as it is, «он крикнул «Стой»!» probably not: the user decides.
+            scope: Scope::Russian,
             kind: Kind::Ambiguous,
             steps: vec![tpl(r"»([?!]+)", "${1}»")],
         },
@@ -1749,6 +1881,7 @@ fn build_rules() -> Vec<Rule> {
             // The end of a sentence, spaces, an opening bracket, a capital, text without brackets that does not end in
             // a sentence mark, the closing bracket, and a full stop after it: a whole sentence in brackets keeps its
             // full stop inside.
+            scope: Scope::Russian,
             kind: Kind::Ambiguous,
             steps: vec![tpl(r"([.!?…][ \t\u{A0}]+)\(([А-ЯЁ][^()\n]*[^.!?…()\n])\)\.", "${1}(${2}.)")],
         },
@@ -1759,6 +1892,7 @@ fn build_rules() -> Vec<Rule> {
             // \(([^()\n]*[^\s()…])\)…   an opening bracket, text without brackets or a line break that does not end
             // in a space or an ellipsis, the closing bracket, and an ellipsis right after it (`ellipsis` has turned
             // «...» into «…» already). The ellipsis may belong to the bracket or to the whole sentence: asked.
+            scope: Scope::Russian,
             kind: Kind::Ambiguous,
             steps: vec![tpl(r"\(([^()\n]*[^\s()…])\)…", "(${1}…)")],
         },
@@ -1768,6 +1902,7 @@ fn build_rules() -> Vec<Rule> {
             class: Space, presets: STRICT_ONLY,
             // ChkTeX 36 for the cases `space_around_brackets` leaves alone: one word in brackets glued to a Cyrillic
             // word, «текст(пример)» or «(пример)текст». It may be a missing space or a deliberate «студент(ка)».
+            scope: Scope::Cyrillic,
             kind: Kind::Ambiguous,
             steps: vec![
                 tpl(r"([А-ЯЁа-яё])\(([^()\s]+)\)", "${1} (${2})"),
@@ -1780,6 +1915,7 @@ fn build_rules() -> Vec<Rule> {
             class: Word, presets: STRICT_ONLY,
             // A letter, digit, or «,;:)»» and spaces (that is, not a sentence start), then a form of «Вы» or «Ваш».
             // The capital is right only in a personal address to one person, so every place is offered.
+            scope: Scope::Russian,
             kind: Kind::Ambiguous,
             steps: vec![tpl(
                 r"([\p{L}\d,;:)»][ \t\u{A0}]+)В(ы|ас|ам|ами|аш|аша|аше|ашего|ашей|ашему|ашем|аши|аших|ашим|ашими|ашу|ашею)\b",
@@ -1792,6 +1928,7 @@ fn build_rules() -> Vec<Rule> {
             presets: STRICT_ONLY,
             // A four-digit number (most likely a year) and a singular form of «год». Not certain: «2000 год» may be a
             // count of years in some texts, and the full word may be wanted for style.
+            scope: Scope::Russian,
             kind: Kind::Ambiguous,
             steps: vec![tpl(r"(\d{4})[ \t\u{A0}]+((?i:год(?:а|у|ом|е)?))\b", "${1}\u{A0}г.")],
         },
@@ -1801,6 +1938,7 @@ fn build_rules() -> Vec<Rule> {
                 оценок» или «5~оценок».",
             class: Space, presets: STRICT_ONLY,
             // Numbers already tied by the rules above have a no-break space and are not matched.
+            scope: Scope::Russian,
             kind: Kind::Ambiguous,
             steps: vec![
                 // (\p{L}+)[ \t]+(\d+)[ \t]+(\p{L})   a word, a number, and the next word, all with ordinary spaces: two
@@ -1815,6 +1953,7 @@ fn build_rules() -> Vec<Rule> {
             id: "letters_for_digits", group: G_STRICT_AMB, title: "Буквы О, O, З вместо цифр 0 и 3?", class: Word,
             hint: "подсветить буквы О, O, З, набранные в числах вместо цифр: «2О2З» вместо «2023».",
             presets: STRICT_ONLY,
+            scope: Scope::Russian,
             kind: Kind::Ambiguous,
             steps: vec![
                 // A whole token of digits and look-alike letters with at least one letter next to a digit: «2О24»,
@@ -1831,6 +1970,7 @@ fn build_rules() -> Vec<Rule> {
             class: Space, presets: STRICT_ONLY,
             // Mixed runs of spaces are merged without asking by `merge_mixed_spaces`; here only the remaining doubt:
             // a no-break space before a closing quote or bracket ties nothing.
+            scope: Scope::Russian,
             kind: Kind::Ambiguous,
             steps: vec![tpl(r"\u{A0}([»“)])", "${1}")],
         },
@@ -1841,6 +1981,7 @@ fn build_rules() -> Vec<Rule> {
             // (^|[ \t\u{A0}(«„"])   the start of a line, a space, a bracket, or an opening quote before it (so «A-5» and
             //                       «5-3» are no negative numbers);
             // [-–‒](\d)             a hyphen, en dash, or figure dash glued to a digit.
+            scope: Scope::International,
             kind: Kind::Ambiguous,
             steps: vec![tpl(r#"(?m)(^|[ \t\u{A0}(«„"])[-–‒](\d)"#, "${1}−${2}")],
         },
@@ -1852,6 +1993,7 @@ fn build_rules() -> Vec<Rule> {
             // five digits or more from the right and a fraction of five digits or more from the left, unless the number
             // is a part of something else: «+7…», «№ 12345», «ГОСТ 12345-78», «12:30», «1.2.3». Postcodes and phones
             // look alike, so every place is only offered.
+            scope: Scope::Cyrillic,
             kind: Kind::Ambiguous,
             steps: vec![contextual(r"\d+(?:[.,]\d+)?", long_number_replacer)],
         },
@@ -1863,6 +2005,7 @@ fn build_rules() -> Vec<Rule> {
             // in `data/homographs-ru.txt` (Wiktionary, stihi.ru, accentonline.ru) become choices with one variant per
             // stress. The stress is the combining acute U+0301 in plain text, `&#x301;` in HTML, `\'{о}` in LaTeX.
             // A word that already has a stress mark or «ё» is settled and left alone.
+            scope: Scope::Russian,
             kind: Kind::Ambiguous,
             steps: vec![func(r"[\p{L}\p{M}]+(?:-[\p{L}\p{M}]+)*", homograph_stresses)],
         },
@@ -1872,6 +2015,7 @@ fn build_rules() -> Vec<Rule> {
             class: Punct, presets: STRICT_ONLY,
             // «!?» with no further «!» or «?» on either side (so that «!!?» and «?!» are left alone). The usual order is
             // «?!», but an author who stresses the exclamation may write «!?» on purpose: hence only a proposal.
+            scope: Scope::Russian,
             kind: Kind::Ambiguous,
             steps: vec![tpl(r"(?m)(^|[^!?])!\?($|[^!?])", "${1}?!${2}")],
         },
@@ -1880,6 +2024,7 @@ fn build_rules() -> Vec<Rule> {
             hint: "предложить один знак вместо удвоенного: «№№ 5, 6» → «№ 5, 6», «§§ 3–4» → «§ 3–4».",
             presets: STRICT_ONLY,
             // The doubled sign for the plural is old-fashioned; modern handbooks write a single sign before a list.
+            scope: Scope::Russian,
             kind: Kind::Ambiguous,
             steps: vec![tpl(r"№№", "№"), tpl(r"§§", "§")],
         },
@@ -1889,6 +2034,7 @@ fn build_rules() -> Vec<Rule> {
             class: Punct, presets: STRICT_ONLY,
             // Angle brackets around three dots or an ellipsis. Offered, not applied: the user decides whether the
             // omission becomes the custom macro `\skipped{}` (in plain text and HTML it still reads «<…>»).
+            scope: Scope::Russian,
             kind: Kind::Ambiguous,
             steps: vec![tpl(r"<(?:\.\.\.|…)>", "\u{E007}")],
         },
@@ -1904,6 +2050,7 @@ fn build_rules() -> Vec<Rule> {
             // (?:[\s,.;:!?…]|$))   then a space or punctuation, so that «а-ля» is no conjunction; group 2 closes.
             // The comma goes between the two groups. Only offered: «не только… но и» and the like need no comma, and
             // the eye decides. The place shown is the word before the comma, since the conjunction itself is unchanged.
+            scope: Scope::Russian,
             kind: Kind::Ambiguous,
             steps: vec![tpl(r"(?m)([\p{L}»“)])([ \t\u{A0}]+(?:а|но)(?:[\s,.;:!?…]|$))", "${1},${2}")],
         },
@@ -1914,6 +2061,7 @@ fn build_rules() -> Vec<Rule> {
             // Whatever «--» (or «---») survived all the dash rules above: `hyphen_to_dash` takes the spaced ones and
             // `number_range` the single hyphens, so here are the glued or half-glued «5--7», «слово--слово»,
             // «слово-- слово». Runs before the LaTeX markers of section 6, so that its dashes get `"---` and `"--~`.
+            scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![
                 // (\d)[ \t]*--[ \t]*(\d)   two numbers: an en dash without spaces, as in any range («5--7» → «5–7»).
@@ -1936,6 +2084,7 @@ fn build_rules() -> Vec<Rule> {
             hint: "записать тире в начале реплики диалога макросом babel: «— Привет» → «\"--*Привет».",
             presets: NO_PRESET,
             // A line start, optional spaces, a dash, and at least one space (ordinary or no-break).
+            scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![tpl(r"(?m)^[ \t]*—[ \t\u{A0}]+", "\u{E001}")],
         },
@@ -1945,6 +2094,7 @@ fn build_rules() -> Vec<Rule> {
                 → «Москва \"--- столица».",
             // A non-space, any spaces (ordinary or no-break), a dash, and spaces after it. The dash already carries
             // its no-break space before it in LaTeX, so no stray `~` is left in front of `"---`.
+            scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![tpl(r"(\S)[ \t\u{A0}]*—[ \t]+", "${1}\u{E000}")],
         },
@@ -1953,6 +2103,7 @@ fn build_rules() -> Vec<Rule> {
             hint: "записать тире в совместных названиях макросом babel: «Бойля—Мариотта» → «Бойля\"--~Мариотта».",
             class: Dash, presets: NO_PRESET,
             // A lower-case letter, a dash without spaces, a capital letter.
+            scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![tpl(r"([а-яё])—([А-ЯЁ])", "${1}\u{E002}${2}")],
         },
@@ -1960,6 +2111,7 @@ fn build_rules() -> Vec<Rule> {
             id: "ellipsis_macros", group: G_LATEX, title: "Многоточия «...», «?..», «!..» → \\ldotst, \\ldotsq, \\ldotse",
             hint: "записать многоточия макросами: «...» → «\\ldotst», «?..» → «\\ldotsq», «!..» → «\\ldotse».",
             class: Punct, presets: NO_PRESET,
+            scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![
                 // Spaces before the sign are dropped; the macros need definitions in the preamble.
@@ -1972,6 +2124,7 @@ fn build_rules() -> Vec<Rule> {
             id: "ellipsis_unicode_macro", group: G_LATEX, title: "Юникодное многоточие «…» → \\ldotst{}", class: Punct,
             hint: "записать юникодное многоточие макросом: «так…» → «так\\ldotst{}».",
             presets: NO_PRESET,
+            scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![tpl(r"[ \t]*…", "\u{E003}")],
         },
@@ -1983,6 +2136,7 @@ fn build_rules() -> Vec<Rule> {
             // Two Cyrillic words joined by a hyphen or any dash-like sign (a dash before a capital was taken by
             // `dash_joint` already); `latex_hyphen_replacement` decides. The step runs twice because the right word
             // is consumed: «северо-западно-восточный» needs a second pass for its second hyphen.
+            scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![
                 func(r"([а-яА-ЯёЁ]+)[-–‒−—]([а-яА-ЯёЁ]+)", latex_hyphen_replacement),
@@ -2002,6 +2156,7 @@ fn build_rules() -> Vec<Rule> {
             //                            unbreakable unit and not «11:<nobr>30–13</nobr>:00».
             // The range is wrapped into markers: LaTeX `\mbox{55--67}`, HTML `<nobr>55&ndash;67</nobr>`, nothing in
             // plain text. TeX may otherwise break a line after the `--` of a range.
+            scope: Scope::International,
             kind: Kind::Replace,
             steps: vec![tpl(
                 r"([^\u{E009}IVXLCDM\d:]|^)((?:\d+(?::\d{2}){0,2}|[IVXLCDM]+)–(?:\d+(?::\d{2}){0,2}|[IVXLCDM]+))",
@@ -2019,6 +2174,7 @@ fn build_rules() -> Vec<Rule> {
             // `ip_fix` checks that every group is at most 255 and wraps the address into the range markers (LaTeX
             // `\mbox{…}`, HTML `<nobr>…</nobr>`, nothing in plain text). A date «24.08.2022» has only three groups.
             // The trailing guard may swallow the space before the next address, hence the second pass.
+            scope: Scope::International,
             kind: Kind::Replace,
             steps: vec![func(IP_ADDRESS, ip_fix), func(IP_ADDRESS, ip_fix)],
         },
@@ -2030,6 +2186,7 @@ fn build_rules() -> Vec<Rule> {
             // -([а-яё]{1,3})\b    a hyphen and a short ending, as `numeral_endings` leaves it («-й», «-го», «-х»);
             // longer words («10-летний») are compounds and keep an ordinary hyphen.
             // The hyphen becomes unbreakable (LaTeX `"~`), and the word is wrapped for HTML (`<nobr>3-й</nobr>`).
+            scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![tpl(r"(\d+|\b[IVXLCDM]+)-([а-яё]{1,3})\b", "\u{E00B}${1}\u{E00D}${2}\u{E00C}")],
         },
@@ -2039,6 +2196,7 @@ fn build_rules() -> Vec<Rule> {
             hint: "подсветить обсценную лексику.",
             // A whole word containing one of the roots. `\b` before «ебан»/«ебат» and around «ёб» keeps «хлеб», «небо»,
             // and «себя» out; the function drops «страхую», «застрахуй» and the like.
+            scope: Scope::Russian,
             kind: Kind::Flag,
             steps: vec![func(r"(?i)\b\p{L}*(?:ху[йяюеё]|гов[её]?н|пизд|\b[её]ба[нт]|\b[её]б\b)\p{L}*", obscenity_filter)],
         },
@@ -2047,6 +2205,7 @@ fn build_rules() -> Vec<Rule> {
             hint: "подсветить «Бог», «Господь» и подобные: проверить прописную или строчную букву.",
             presets: STRICT_ONLY,
             // Forms of «бог»/«богиня» and «Господь» (but «господа» may mean «gentlemen»), as whole words.
+            scope: Scope::Russian,
             kind: Kind::Flag,
             steps: vec![flag(
                 r"\b(?:[бБ]ог(?:а|у|ом|е|и|ов|ам|ами|ах|иня|ини|иню|иней)?|[Гг]оспод(?:[ьиау]|[ое]м|еви))\b",
@@ -2056,6 +2215,7 @@ fn build_rules() -> Vec<Rule> {
             id: "brand_names", group: G_STRICT_FLAG, title: "Названия соцсетей: «Инстаграм», «Фейсбук»", class: Word,
             hint: "подсветить названия соцсетей, записанные кириллицей: «Инстаграм», «Фейсбук».",
             presets: STRICT_ONLY,
+            scope: Scope::Russian,
             kind: Kind::Flag,
             steps: vec![flag(r"(?i)\b(?:инстагр|ф[эе]йсб)\p{L}*")],
         },
@@ -2064,6 +2224,7 @@ fn build_rules() -> Vec<Rule> {
             hint: "подсветить римские числа, чтобы проверить, не набраны ли они кириллицей: «ХХ век» (кириллические \
                 Х).",
             class: Word, presets: STRICT_ONLY,
+            scope: Scope::Cyrillic,
             kind: Kind::Flag,
             steps: vec![flag(r"\b[IVXLCDM]+\b")],
         },
@@ -2072,6 +2233,7 @@ fn build_rules() -> Vec<Rule> {
             hint: "подсветить аббревиатуры для проверки склонения и написания: «СССР», «ГОСТа».",
             presets: STRICT_ONLY,
             // Two or more Cyrillic capitals, possibly with a lower-case ending.
+            scope: Scope::Russian,
             kind: Kind::Flag,
             steps: vec![flag(r"\b[А-ЯЁ]{2,}[а-яё]*\b")],
         },
@@ -2083,6 +2245,7 @@ fn build_rules() -> Vec<Rule> {
             presets: PARANOIA_ONLY,
             // A character that does not end a sentence (not «.?!…:*», a space, or a dialogue dash), spaces, and a
             // capitalised word (group 1, the flagged part). This includes the odd «, Слово».
+            scope: Scope::Russian,
             kind: Kind::Flag,
             steps: vec![flag(r"[^.?!…:*\s\u{E001}][ \t\u{A0}\u{202F}]+([А-ЯЁA-Z]\p{L}*)")],
         },
@@ -2091,6 +2254,7 @@ fn build_rules() -> Vec<Rule> {
             hint: "подсветить три одинаковые буквы подряд: «длиннный» → опечатка.",
             presets: STRICT_ONLY,
             // The `regex` crate has no back-references, so «(.)\1\1» is spelt out for every Cyrillic letter.
+            scope: Scope::Cyrillic,
             kind: Kind::Flag,
             steps: vec![flag(&triple_letters_pattern())],
         },
@@ -2098,6 +2262,7 @@ fn build_rules() -> Vec<Rule> {
             id: "repeated_marks", group: G_STRICT_FLAG, title: "Повторные «??», «!!» (кроме «?!» и «!!!»)", class: Punct,
             hint: "подсветить повторённые «??» и «!!», кроме «?!» и «!!!».",
             presets: STRICT_ONLY,
+            scope: Scope::International,
             kind: Kind::Flag,
             steps: vec![func(r"[?!]{2,}", repeated_marks_filter)],
         },
@@ -2106,6 +2271,7 @@ fn build_rules() -> Vec<Rule> {
             hint: "подсветить знаки «,;:!?» без пробела перед латиницей: «слово,word».",
             presets: STRICT_ONLY,
             // Cyrillic cases are fixed by `space_after_punct`; Latin ones may be URLs, so they are only shown.
+            scope: Scope::International,
             kind: Kind::Flag,
             steps: vec![flag(r"[,;:!?]\p{L}")],
         },
@@ -2115,6 +2281,7 @@ fn build_rules() -> Vec<Rule> {
             class: Punct, presets: STRICT_ONLY,
             // Every quotation mark, the TeX opening quotes from LaTeX input (U+E008) included, plus blank lines, at
             // which the nesting is reset; see `quote_nesting_checker`.
+            scope: Scope::Russian,
             kind: Kind::Flag,
             steps: vec![stateful(r"\n[ \t]*\n|[«»„“”\u{E008}]", quote_nesting_checker)],
         },
@@ -2124,6 +2291,7 @@ fn build_rules() -> Vec<Rule> {
             // ChkTeX 9, 10, 15, 17: round, square, and curly brackets are paired over the whole text with a stack (see
             // `unmatched_brackets`); a closing bracket of the wrong kind, a closing one with no opening one, and an
             // opening one never closed are flagged. Protected text (formulae, commands with keys) is not looked at.
+            scope: Scope::International,
             kind: Kind::Flag,
             steps: vec![contextual(r"[()\[\]{}]", unpaired_bracket_checker)],
         },
@@ -2132,6 +2300,7 @@ fn build_rules() -> Vec<Rule> {
             hint: "подсветить короткое тире вне диапазонов, минус не перед числом и цифровое тире «‒».",
             class: Dash, presets: STRICT_ONLY,
             // The leading alternatives match the correct uses without group 1, so only the remaining signs are flagged.
+            scope: Scope::Cyrillic,
             kind: Kind::Flag,
             steps: vec![
                 flag(r"\d[ \t\u{A0}]*–[ \t\u{A0}]*\d|[IVXLCDM]–[IVXLCDM]|(–)"),
@@ -2144,6 +2313,7 @@ fn build_rules() -> Vec<Rule> {
             hint: "подсветить «-», «–», «(», «« » в конце строки: они повиснут без продолжения.",
             class: Punct, presets: STRICT_ONLY,
             // A hyphen-like sign, an opening bracket, or an opening quote at the end of a line: a broken line?
+            scope: Scope::International,
             kind: Kind::Flag,
             steps: vec![flag(r"(?m)([«„(]|[-−–‒])[ \t]*$")],
         },
@@ -2151,6 +2321,7 @@ fn build_rules() -> Vec<Rule> {
             id: "lone_numbering", group: G_STRICT_FLAG, title: "Нумерация «1)» посреди строки", class: Other,
             hint: "подсветить нумерацию «1)» посреди строки: возможно, это потерянный перевод строки.",
             presets: STRICT_ONLY,
+            scope: Scope::Russian,
             kind: Kind::Flag,
             steps: vec![flag(r"[ \t\u{A0}](\d{1,2}\))")],
         },
@@ -2160,6 +2331,7 @@ fn build_rules() -> Vec<Rule> {
                 строка разорвана.",
             presets: STRICT_ONLY,
             // Typical of a text broken into lines by hand.
+            scope: Scope::Cyrillic,
             kind: Kind::Flag,
             steps: vec![flag(r"(?m)^([а-яё.,?!;:])")],
         },
@@ -2167,6 +2339,7 @@ fn build_rules() -> Vec<Rule> {
             id: "double_asterisk", group: G_STRICT_FLAG, title: "Две звёздочки подряд «**»", class: Other,
             hint: "подсветить «**»: возможно, остаток разметки Markdown.",
             presets: STRICT_ONLY,
+            scope: Scope::International,
             kind: Kind::Flag,
             steps: vec![flag(r"\*[ \t]*\*")],
         },
@@ -2174,6 +2347,7 @@ fn build_rules() -> Vec<Rule> {
             id: "slash", group: G_STRICT_FLAG, title: "Косая черта: нужны ли пробелы вокруг «/»?", class: Punct,
             hint: "подсветить косую черту: проверить, нужны ли пробелы вокруг «/».",
             presets: STRICT_ONLY,
+            scope: Scope::International,
             kind: Kind::Flag,
             steps: vec![flag(r"[\p{L}\d]*/[\p{L}\d]*")],
         },
@@ -2185,6 +2359,7 @@ fn build_rules() -> Vec<Rule> {
             // three digits glued to a hyphenated word («5 100-метровых»), or four and more digits. Group 1 is flagged;
             // the guard before it keeps out the tails of longer numbers. Numbers tied by `thousands_separator` or
             // `phone_numbers` have no-break spaces and are not matched.
+            scope: Scope::Russian,
             kind: Kind::Flag,
             steps: vec![flag(r"(?:^|[^\d\p{L}.,+\-])(\d+[ \t]+(?:\d{1,2}\b|\d{3}-\p{L}+|\d{4,}))")],
         },
@@ -2194,6 +2369,7 @@ fn build_rules() -> Vec<Rule> {
             presets: FROM_PROOF,
             // Two or more hyphens that survived `hyphen_to_dash` (which handles them between spaces): «слово--слово»
             // may be a dash or a typo, «-----» a frame. Only shown, never changed.
+            scope: Scope::International,
             kind: Kind::Flag,
             steps: vec![flag(r"-{2,}")],
         },
@@ -2205,6 +2381,7 @@ fn build_rules() -> Vec<Rule> {
             // [\p{L}\d.\-]+                 a word with its dots and hyphens («т.\u{202F}е.», «из-за»);
             // (?:\u{A0}[\p{L}\d.\-]+){3,}   three or more times a no-break space and another word.
             // Such a chain cannot be broken at the end of a line and may leave a gaping line in a narrow column.
+            scope: Scope::International,
             kind: Kind::Flag,
             steps: vec![flag(r"[\p{L}\d.\-]+(?:\u{A0}[\p{L}\d.\-]+){3,}")],
         },
@@ -2217,6 +2394,7 @@ fn build_rules() -> Vec<Rule> {
             // -?\b(бы|б|же|ж|ли|ль)\b-?   a particle (group 1, the flagged part); a hyphen glued to it («что-ж») means
             //                            it is part of a word. `repeated_particles_checker` flags the second «бы»/«б»,
             //                            «же»/«ж», or «ли»/«ль» of a sentence.
+            scope: Scope::Russian,
             kind: Kind::Flag,
             steps: vec![stateful(r"(?i)[.!?…]|\n|\bто[ \t\u{A0}]+ли\b|-?\b(бы|б|же|ж|ли|ль)\b-?", repeated_particles_checker)],
         },
@@ -2228,6 +2406,7 @@ fn build_rules() -> Vec<Rule> {
             // «то», «либо», «нибудь» as a whole word: what is left of «как - то» after the hyphen rules, typed with a
             // real dash or declined in the menu. The whole group 1 is flagged. After an ordinary noun the dash is
             // usually right («ощущение — то ощущение») and is not flagged.
+            scope: Scope::Russian,
             kind: Kind::Flag,
             steps: vec![flag(&format!(r"(?i)\b((?:{PRONOUNS_TO_LIBO})(?:[ \t\u{{A0}}]*[—–][ \t]*|\u{{E000}})(?:то|либо|нибудь))\b"))],
         },
@@ -2239,6 +2418,7 @@ fn build_rules() -> Vec<Rule> {
             //                                (a month, and minutes as well): only such numbers read both ways;
             // (?:$|[^\d.,:]|[.,:](?:$|\D))   then no more digits, though a comma or a full stop may end the sentence.
             // «3.14» (no month 14) and «1.5» (one digit) are not flagged.
+            scope: Scope::Russian,
             kind: Kind::Flag,
             steps: vec![flag(r"(?m)(?:^|[^\d.,:])((?:0?[1-9]|1\d|2[0-3])\.(?:0[1-9]|1[0-2]))(?:$|[^\d.,:]|[.,:](?:$|\D))")],
         },
@@ -2252,6 +2432,7 @@ fn build_rules() -> Vec<Rule> {
             // The `regex` crate has no back-references (`\b(\w+)\s+\1\b`), so every word is matched and
             // `repeated_word_checker` compares it with the previous one. Only flagged, never removed: «так так» or
             // «тук тук» may be meant.
+            scope: Scope::International,
             kind: Kind::Flag,
             steps: vec![contextual(r"[\p{L}\p{M}]+(?:-[\p{L}\p{M}]+)*", repeated_word_checker)],
         },
@@ -2261,6 +2442,7 @@ fn build_rules() -> Vec<Rule> {
             class: Word, presets: FROM_PROOF,
             // A whole word in which a Cyrillic letter touches a Latin one, in either order; `(?i)` covers capitals.
             // A hyphen ends a word, so «PDF-файл» is not flagged.
+            scope: Scope::Cyrillic,
             kind: Kind::Flag,
             steps: vec![flag(r"(?i)\p{L}*(?:[а-яё][a-z]|[a-z][а-яё])\p{L}*")],
         },
@@ -2269,6 +2451,7 @@ fn build_rules() -> Vec<Rule> {
             hint: "подсветить «₽» в выводе LaTeX: для него нужен шрифт или пакет.",
             presets: NO_PRESET,
             // Switched on automatically for LaTeX output: every «₽» already in the text is shown for checking.
+            scope: Scope::Russian,
             kind: Kind::Flag,
             steps: vec![flag(r"₽")],
         },
@@ -2279,6 +2462,7 @@ fn build_rules() -> Vec<Rule> {
             // Everything outside the expected repertoire: Latin and Cyrillic letters (plus «à», «é»), digits, spaces,
             // ASCII punctuation, the typographic signs this program produces, the soft hyphen, the no-break hyphen,
             // and the Private Use Area of the semantic markers.
+            scope: Scope::Russian,
             kind: Kind::Flag,
             steps: vec![flag(
                 r#"[^A-Za-zàéÀÉА-ЯЁа-яё0-9\s!?.,:;()\[\]{}"'’\-/+=*&%$#@_<>|~^«»„“—–…№§©®™°±×−₽²³\u{AD}\u{2011}\u{E000}-\u{F8FF}]+"#,

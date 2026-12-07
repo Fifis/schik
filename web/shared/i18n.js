@@ -46,11 +46,11 @@ const CARRIED_INPUT = 'triad-carried-input';
 const YEAR_IN_SECONDS = 365 * 24 * 60 * 60;
 
 /**
- * Wire the language links of nav.locales. A click remembers the explicit choice in the cookie `lang`, which the
- * .htaccess of the bare address reads, for the folder above the application (/tools/), so that the three tools share
- * it; and it keeps the input text in sessionStorage, inside this browser tab, so that switching language does not
- * lose it. On load, a carried text is restored once into `input` and removed from the store. The output is not
- * carried: the new page awaits Process.
+ * Wire the language links of nav.locales. A click remembers the explicit choice (data-locale: ru, uk, en, fr, or int
+ * for the International page) in the cookie `lang`, which the .htaccess of the bare address reads, for the folder
+ * above the application (/tools/), so that the three tools share it; and it keeps the input text in sessionStorage,
+ * inside this browser tab, so that switching language does not lose it. On load, a carried text is restored once
+ * into `input` and removed from the store. The output is not carried: the new page awaits Process.
  */
 export function connectLocaleLinks(input) {
   const carried = sessionStorage.getItem(CARRIED_INPUT);
@@ -61,9 +61,9 @@ export function connectLocaleLinks(input) {
 
   const folder = location.pathname.replace(/[^/]*$/, '');   // /tools/yoprst/
   const parent = folder.replace(/[^/]+\/$/, '');             // /tools/
-  for (const link of document.querySelectorAll('nav.locales a[hreflang]')) {
+  for (const link of document.querySelectorAll('nav.locales a[data-locale]')) {
     link.addEventListener('click', () => {
-      document.cookie = `lang=${link.hreflang}; path=${parent}; max-age=${YEAR_IN_SECONDS}; SameSite=Lax`;
+      document.cookie = `lang=${link.dataset.locale}; path=${parent}; max-age=${YEAR_IN_SECONDS}; SameSite=Lax`;
       try {
         if (input.value !== '') sessionStorage.setItem(CARRIED_INPUT, input.value);
       } catch {

@@ -1,8 +1,8 @@
 {
+"text.lang": "en",
 "app.name": "SchiK",
 "title": "SchiK — online typographer for Russian texts",
 "description": "Fixes quotation marks, dashes, non-breaking spaces, and spacing around punctuation in Russian texts. Plain text, LaTeX, and HTML; runs in your browser.",
-"entry": "SchiK corrects the typography of Russian texts (quotation marks, dashes, spaces, and non-breaking spaces) in plain text, LaTeX, and HTML.",
 "tagline": "typographer for Russian texts",
 "noscript": "The typographer needs JavaScript and WebAssembly.",
 "sample.title.format": "Insert a sample text in the chosen input format",

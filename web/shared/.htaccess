@@ -24,8 +24,9 @@ AddDefaultCharset utf-8
 </IfModule>
 
 # Language redirect of the bare address /tools/<app>/ only (reconciler/UNIFY.md §5.2). The explicit choice kept in the
-# cookie lang (set by shared/i18n.js) wins; otherwise the first tag of Accept-Language, if it is one of the four
-# locales; otherwise no redirect, and the neutral index.html is served with 200 (crawlers send no Accept-Language).
+# cookie lang (set by shared/i18n.js) wins, and lang=int, the International page, stops at the bare address; otherwise
+# the first tag of Accept-Language, if it is one of the four locales; otherwise no redirect, and the International
+# index.html is served with 200 (crawlers send no Accept-Language).
 # The language pages <app>-<locale>.html never redirect. ^$ is the folder itself, relative to this .htaccess.
 #   First condition: %1 is the locale.
 #   Second condition: tests "<locale>|<request path>"; %1 the locale again, %2 the path above the application folder
@@ -36,6 +37,8 @@ AddDefaultCharset utf-8
   RewriteCond %{HTTP_COOKIE} (?:^|;\s*)lang=(ru|uk|en|fr)(?:;|$)
   RewriteCond %1|%{REQUEST_URI} ^(ru|uk|en|fr)\|(.*/)([^/]+)/$
   RewriteRule ^$ %2%3/%3-%1.html [R=302,L]
+  RewriteCond %{HTTP_COOKIE} (?:^|;\s*)lang=int(?:;|$)
+  RewriteRule ^$ - [L]
   # Case-sensitive on purpose: browsers send lower-case primary tags, and the page names are lower-case.
   RewriteCond %{HTTP:Accept-Language} ^(ru|uk|en|fr)(?:[-;,\s]|$)
   RewriteCond %1|%{REQUEST_URI} ^(ru|uk|en|fr)\|(.*/)([^/]+)/$

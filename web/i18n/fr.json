@@ -1,8 +1,8 @@
 {
+"text.lang": "fr",
 "app.name": "SchiK",
 "title": "SchiK — correcteur typographique en ligne pour le russe",
 "description": "Corrige guillemets, tirets, espaces insécables et espacement de la ponctuation dans les textes russes. Texte brut, LaTeX et HTML, dans votre navigateur.",
-"entry": "SchiK corrige la typographie des textes russes (guillemets, tirets, espaces et insécables) en texte brut, LaTeX et HTML.",
 "tagline": "correcteur typographique pour les textes russes",
 "noscript": "Le correcteur a besoin de JavaScript et de WebAssembly.",
 "sample.title.format": "Insérer un texte d’essai dans le format d’entrée choisi",

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the language pages and the neutral entry of a triad application from its Trunk template.
+"""Generate the language pages and the International page of a triad application from its Trunk template.
 
 Synchronised from reconciler/shared/ by sync-shared.sh: edit it there, not in an application's tools/shared/.
 Specification: §5.2, §5.3, and §5.6 of reconciler/UNIFY.md.
@@ -9,12 +9,17 @@ stamp has been written. It reads the staged index.html, in which Trunk has alrea
 and writes into the same staging folder:
 
   <slug>-<locale>.html   one complete page per interface locale, every placeholder replaced;
-  index.html             the neutral entry (hreflang x-default): one paragraph and one link per locale, no WebAssembly.
+  index.html             the International page at the bare address (hreflang x-default): the same tool with its
+                         interface in British English, for texts in any language (UNIFY §5.2). Each application
+                         decides what "any language" means: ШиК offers only its international rules there, the
+                         reflower works without a dictionary, Ёпрст keeps its rules, all of them Russian.
 
 Inputs, all UTF-8 JSON:
   web/i18n/site.json            {"slug", "base" (absolute address ending in /), "locales", "default"}
   web/shared/i18n/<locale>.json  keys shared by the triad (pane labels, footer, locale names)
   web/i18n/<locale>.json         the application's keys; none may repeat a shared key
+  web/shared/i18n/int.json, web/i18n/int.json (optional)
+                                 overrides of the English catalogue for the International page (its locale name)
 
 Catalogues are flat objects, one key per line. A value is a string, or, for runtime messages only, an object of
 plural forms ("one", "few", "many", "other") chosen by Intl.PluralRules in shared/i18n.js. Keys beginning with
@@ -22,9 +27,10 @@ plural forms ("one", "few", "many", "other") chosen by Intl.PluralRules in share
 
 Placeholders in the template:
   {{key}}        the catalogue string, HTML-escaped (valid in element content and in attribute values)
-  {{@locale}}    the locale code
+  {{@locale}}    the page's locale code, "int" for the International page (for <html data-locale>)
+  {{@lang}}      the language of the interface (for <html lang>): the locale code, "en" for the International page
   {{@head}}      content-language, canonical, and the five hreflang alternates (four locales and x-default)
-  {{@locales}}   the language links with flags and endonyms; the current page's link has aria-current
+  {{@locales}}   the language links with flags and names; the current page's link has aria-current
   {{@messages}}  the runtime catalogue
   {{@analytics}} Google Analytics (UNIFY §5.6): in release builds unless TRIAD_ANALYTICS=off, otherwise nothing
 
@@ -66,6 +72,15 @@ FLAGS = {
           '<path fill="#fff" d="M1 0h1v2H1z"/><path fill="#ce1126" d="M2 0h1v2H2z"/></svg>',
 }
 
+# The International page: its locale code, the catalogue its interface is taken from (British English, by the owner's
+# decision), and its flag, a globe on a sky-blue field, which stands for no country.
+INTERNATIONAL = "int"
+INTERNATIONAL_LANGUAGE = "en"
+FLAGS[INTERNATIONAL] = (
+    '<svg class="flag" viewBox="0 0 30 20" aria-hidden="true"><path fill="#4b92db" d="M0 0h30v20H0z"/>'
+    '<g fill="none" stroke="#fff" stroke-width="1.2"><circle cx="15" cy="10" r="7"/>'
+    '<ellipse cx="15" cy="10" rx="3" ry="7"/><path d="M8 10h14M9.1 6.3h11.8M9.1 13.7h11.8M15 3v14"/></g></svg>')
+
 # {{key}} or {{@special}}: lower-case letters, digits, and . _ - in key names.
 PLACEHOLDER = re.compile(r"\{\{(@?[a-z0-9_.-]+)\}\}")
 PLURAL_FORMS = {"zero", "one", "two", "few", "many", "other"}
@@ -83,17 +98,28 @@ def main():
     template = (staging / "index.html").read_text("utf-8")
 
     catalogues = load_catalogues(site)
-    for locale in site["locales"]:
+    # The International page overwrites the template last: every page is rendered from the template read above.
+    for locale in [*site["locales"], INTERNATIONAL]:
         page = render_page(template, site, catalogues, locale, analytics)
         (staging / page_name(site, locale)).write_text(page, "utf-8")
-    (staging / "index.html").write_text(render_entry(template, site, catalogues, analytics), "utf-8")
 
     written = ", ".join(page_name(site, locale) for locale in site["locales"])
-    print(f"localise: wrote {written} and the neutral index.html; analytics {'on' if analytics else 'off'}")
+    print(f"localise: wrote {written} and the International index.html; analytics {'on' if analytics else 'off'}")
 
 
 def page_name(site, locale):
-    return f"{site['slug']}-{locale}.html"
+    """The file of a page; the International page is the folder's index.html."""
+    return "index.html" if locale == INTERNATIONAL else f"{site['slug']}-{locale}.html"
+
+
+def page_url(site, locale):
+    """The absolute address of a page; the International page has the bare folder address, not …/index.html."""
+    return site["base"] if locale == INTERNATIONAL else site["base"] + page_name(site, locale)
+
+
+def page_href(site, locale):
+    """The relative link to a page from its neighbours in the same folder."""
+    return "./" if locale == INTERNATIONAL else page_name(site, locale)
 
 
 # ── Catalogues ───────────────────────────────────────────────────────────────────────────────────────────────────
@@ -123,6 +149,21 @@ def load_catalogues(site):
         if missing:
             print(f"localise: {locale} falls back to {site['default']} for {', '.join(missing)}", file=sys.stderr)
         tables[locale] = {**default, **table}
+
+    # The International page: the English catalogue with the few overrides of int.json, shared and the application's.
+    if INTERNATIONAL_LANGUAGE not in tables:
+        raise BuildError(f"the International page needs the locale {INTERNATIONAL_LANGUAGE} in web/i18n/site.json")
+    international = dict(tables[INTERNATIONAL_LANGUAGE])
+    for folder in ("web/shared/i18n", "web/i18n"):
+        path = Path(folder) / f"{INTERNATIONAL}.json"
+        if not path.exists():
+            continue
+        for key, value in json.loads(path.read_text("utf-8")).items():
+            if key not in default:
+                raise BuildError(f"{path}: {key} overrides no key of the default locale {site['default']}")
+            check_value(path, key, value)
+            international[key] = value
+    tables[INTERNATIONAL] = international
     return tables
 
 
@@ -139,11 +180,12 @@ def check_value(path, key, value):
 
 def render_page(template, site, catalogues, locale, analytics):
     table = catalogues[locale]
-    url = site["base"] + page_name(site, locale)
+    language = INTERNATIONAL_LANGUAGE if locale == INTERNATIONAL else locale
     specials = {
         "@locale": locale,
-        "@head": "\n  ".join([f'<meta http-equiv="content-language" content="{locale}">',
-                              f'<link rel="canonical" href="{url}">'] + alternates(site)),
+        "@lang": language,
+        "@head": "\n  ".join([f'<meta http-equiv="content-language" content="{language}">',
+                              f'<link rel="canonical" href="{page_url(site, locale)}">'] + alternates(site)),
         "@locales": language_links(site, catalogues, locale),
         "@messages": runtime_messages(table),
         "@analytics": ANALYTICS if analytics else "",
@@ -165,22 +207,28 @@ def render_page(template, site, catalogues, locale, analytics):
 
 
 def alternates(site):
-    """The same five hreflang lines on every page, the entry included: Google and Yandex require the full set."""
-    lines = [f'<link rel="alternate" hreflang="{locale}" href="{site["base"]}{page_name(site, locale)}">'
+    """The same five hreflang lines on every page: Google and Yandex require the full set. The International page is
+    the x-default, the page for visitors whose language has none of its own."""
+    lines = [f'<link rel="alternate" hreflang="{locale}" href="{page_url(site, locale)}">'
              for locale in site["locales"]]
-    lines.append(f'<link rel="alternate" hreflang="x-default" href="{site["base"]}">')
+    lines.append(f'<link rel="alternate" hreflang="x-default" href="{page_url(site, INTERNATIONAL)}">')
     return lines
 
 
 def language_links(site, catalogues, current):
-    """Ordinary links, which crawlers follow; shared/i18n.js adds the cookie and carries the input over."""
+    """Ordinary links, which crawlers follow; shared/i18n.js stores data-locale in the cookie and carries the input
+    over. The International link, last, has no hreflang: "int" is no language tag, and its text is English."""
     links = []
-    for locale in site["locales"]:
+    for locale in [*site["locales"], INTERNATIONAL]:
         if locale not in FLAGS:
             raise BuildError(f"no flag is drawn for the locale {locale}")
         marker = ' aria-current="page"' if locale == current else ""
         name = html.escape(catalogues[locale]["locale.name"])
-        links.append(f'<a href="{page_name(site, locale)}" hreflang="{locale}" lang="{locale}"{marker}>'
+        if locale == INTERNATIONAL:
+            language = f'lang="{INTERNATIONAL_LANGUAGE}"'
+        else:
+            language = f'hreflang="{locale}" lang="{locale}"'
+        links.append(f'<a href="{page_href(site, locale)}" data-locale="{locale}" {language}{marker}>'
                      f'{FLAGS[locale]} {name}</a>')
     label = html.escape(catalogues[current]["locales.label"])
     return f'<nav class="locales" aria-label="{label}">' + "".join(links) + "</nav>"
@@ -191,47 +239,6 @@ def runtime_messages(table):
     # "</" is escaped so that no message can close the script element early.
     text = json.dumps(messages, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
     return f'<script type="application/json" id="messages">{text}</script>'
-
-
-# ── Neutral entry ────────────────────────────────────────────────────────────────────────────────────────────────
-
-def render_entry(template, site, catalogues, analytics):
-    """The bare /tools/<slug>/ address: the tool's names, one paragraph per locale in its own language, the links.
-
-    It shares the hashed stylesheets of the language pages but loads no script of the application."""
-    default = catalogues[site["default"]]
-    names = []
-    for locale in site["locales"]:
-        if catalogues[locale]["app.name"] not in names:
-            names.append(catalogues[locale]["app.name"])
-    title = html.escape(" · ".join(names))
-    stylesheets = re.findall(r'<link\b[^>]*\brel="stylesheet"[^>]*>', template)
-
-    sections = []
-    for locale in site["locales"]:
-        table = catalogues[locale]
-        sections.append(
-            f'    <section class="entry-language" lang="{locale}">\n'
-            f'      <p>{html.escape(table["entry"])}</p>\n'
-            f'      <p><a href="{page_name(site, locale)}" hreflang="{locale}">{FLAGS[locale]} '
-            f'{html.escape(table["locale.name"])}</a></p>\n'
-            f'    </section>')
-
-    head = [
-        '<meta charset="utf-8">',
-        '<meta name="viewport" content="width=device-width, initial-scale=1">',
-        f"<title>{title}</title>",
-        f'<meta name="description" content="{html.escape(default["entry"])}">',
-        f'<link rel="canonical" href="{site["base"]}">',
-        *alternates(site),
-        *stylesheets,
-    ]
-    if analytics:
-        head.append(ANALYTICS)
-    return ("<!DOCTYPE html>\n"
-            f'<html lang="{site["default"]}">\n<head>\n  ' + "\n  ".join(head) + "\n</head>\n<body>\n"
-            f'  <header class="app-header"><h1>{title}</h1></header>\n'
-            "  <main>\n" + "\n".join(sections) + "\n  </main>\n</body>\n</html>\n")
 
 
 if __name__ == "__main__":

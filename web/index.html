@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="{{@locale}}">
+<html lang="{{@lang}}" data-locale="{{@locale}}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -8,7 +8,7 @@
   {{@head}}
   <!-- This is the template of the language pages: after the build, tools/shared/localise.py (run by the build-stamp
        hook) writes schik-<locale>.html from it, filling each placeholder from web/shared/i18n/ and web/i18n/, and
-       turns index.html into the neutral entry. See reconciler/UNIFY.md §5.2–5.3.
+       turns index.html into the International page. See reconciler/UNIFY.md §5.2–5.3.
        Trunk directives: compile the Rust binary to WebAssembly (shrunk by wasm-opt in release builds),
        bundle the shared theme of the triad and the application stylesheet, and copy the shared Apache settings for
        OVH next to index.html, together with the sample texts that the sample button fetches (they are not
@@ -45,7 +45,7 @@
       <!-- The button is outside the label, so that a click on it does not also focus the text field. -->
       <div class="pane-header"><label for="input">{{pane.input}}</label>
         <button type="button" id="sample" title="{{sample.title.format}}">{{sample}}</button></div>
-      <textarea id="input" class="pane-text" lang="ru" spellcheck="false"
+      <textarea id="input" class="pane-text" lang="{{text.lang}}" spellcheck="false"
                 placeholder="{{input.placeholder}}"></textarea>
       <fieldset class="formats">
         <legend>{{formats.input}}</legend>
@@ -58,7 +58,7 @@
     <section class="pane pane-output">
       <div class="pane-header"><span>{{pane.output}}</span>
         <button type="button" id="copy" class="with-icon" title="{{copy.title}}"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="5.75" y="5.75" width="8.5" height="8.5" rx="1.5"/><path d="M10.25 4V2.75a1 1 0 0 0-1-1h-6.5a1 1 0 0 0-1 1v6.5a1 1 0 0 0 1 1H4"/></svg> {{copy}}</button></div>
-      <div id="output" class="pane-text output" lang="ru" tabindex="0" aria-live="polite"></div>
+      <div id="output" class="pane-text output" lang="{{text.lang}}" tabindex="0" aria-live="polite"></div>
       <fieldset class="formats">
         <legend>{{formats.output}}</legend>
         <label><input type="radio" name="output-format" value="plain" checked> {{format.plain}}</label>

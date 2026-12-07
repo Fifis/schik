@@ -115,8 +115,19 @@ fn the_four_catalogues_agree_and_the_template_has_every_generated_slot() {
         assert_eq!(keys, default_keys, "the {locale} catalogue has other keys than the Russian one");
     }
     let template = read("web/index.html");
-    for slot in ["{{@locale}}", "{{@head}}", "{{@locales}}", "{{@messages}}", "{{@analytics}}"] {
+    for slot in ["{{@lang}}", "{{@locale}}", "{{@head}}", "{{@locales}}", "{{@messages}}", "{{@analytics}}"] {
         assert_eq!(template.matches(slot).count(), 1, "the template must have {slot} once");
+    }
+    // The International page (index.html) takes the English catalogue; an int.json may only override its keys.
+    let english = catalogue("en");
+    for path in ["web/shared/i18n/int.json", "web/i18n/int.json"] {
+        if !Path::new(env!("CARGO_MANIFEST_DIR")).join(path).exists() {
+            continue;
+        }
+        for line in read(path).lines().filter(|line| line.starts_with('"')) {
+            let key = line[1..].split_once("\": ").unwrap_or_else(|| panic!("{path}: malformed line {line}")).0;
+            assert!(english.contains_key(key), "{path}: {key} overrides no English key");
+        }
     }
     // Rendering fails on a key that no catalogue defines; afterwards no placeholder may remain.
     assert!(!page().contains("{{"), "a malformed placeholder remains");

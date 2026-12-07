@@ -111,6 +111,11 @@ pub struct Settings {
     pub latex_protected_envs: String,
     #[serde(default)]
     pub rules: Vec<RuleSetting>,
+    /// The interface locale of the page («ru», «uk», «en», «fr», or «int»): rules that do not serve it (see
+    /// `rules::Scope`) are neither shown nor run, whatever a preset or a settings file ticks. `None`, as in the
+    /// command-line filter and the tests, restricts nothing. The page sets it; it is not saved with the settings.
+    #[serde(skip)]
+    pub locale: Option<String>,
 }
 
 impl Default for Settings {
@@ -134,6 +139,7 @@ impl Default for Settings {
             space_mode: SpaceMode::Clean,
             latex_protected_envs: String::new(),
             rules,
+            locale: None,
         };
         settings.apply_preset(DEFAULT_PRESET);
         settings.sync_auto_rules();
@@ -170,9 +176,12 @@ impl Settings {
     }
 
     /// Whether the other settings switch a rule off whatever its checkbox says (the page greys it out, keeping the
-    /// tick): the space mode (see `SpaceMode::disables`), and an input other than LaTeX for the checks of LaTeX syntax.
+    /// tick): the space mode (see `SpaceMode::disables`), an input other than LaTeX for the checks of LaTeX syntax,
+    /// and a page locale the rule does not serve (such a rule has no checkbox at all).
     pub fn suppresses(&self, rule: &crate::rules::Rule) -> bool {
-        self.space_mode.disables(rule) || (rule.group == crate::rules::G_LATEX_SYNTAX && self.input_format != Format::Latex)
+        self.space_mode.disables(rule)
+            || (rule.group == crate::rules::G_LATEX_SYNTAX && self.input_format != Format::Latex)
+            || self.locale.as_deref().is_some_and(|locale| !rule.scope.serves(locale))
     }
 
     /// Set the automatic rules from the formats:
@@ -258,6 +267,35 @@ fn is_auto(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A page runs only the rules serving its locale, whatever the preset ticks; the settings file does not keep the
+    /// locale, and without one (the command-line filter) nothing is restricted.
+    #[test]
+    fn the_page_locale_suppresses_the_rules_of_other_languages() {
+        // (rule, scope, pages that run it): Russian lexis, a Cyrillic convention, and an international rule.
+        let cases = [
+            ("nbsp_prepositions", crate::rules::Scope::Russian, &["ru"][..]),
+            ("space_after_punct", crate::rules::Scope::Cyrillic, &["ru", "uk"][..]),
+            ("minus_sign", crate::rules::Scope::International, &["ru", "uk", "en", "fr", "int"][..]),
+        ];
+        let mut s = Settings::default();
+        s.apply_preset("paranoia");
+        for (id, scope, pages) in cases {
+            let rule = crate::rules::rule_by_id(id).unwrap();
+            assert_eq!(rule.scope, scope, "{id}");
+            s.locale = None;
+            assert!(s.is_active(rule), "{id} without a locale");
+            for locale in ["ru", "uk", "en", "fr", "int"] {
+                s.locale = Some(locale.to_owned());
+                assert_eq!(s.is_active(rule), pages.contains(&locale), "{id} on the {locale} page");
+                assert!(s.is_enabled(id), "{id} keeps its tick on the {locale} page");
+            }
+        }
+        assert!(!s.to_json().contains("locale"));
+        // The International page keeps the protections, so that no rule of its own touches a URL or a LaTeX command.
+        let mut protections = crate::rules::RULES.iter().filter(|r| r.kind == crate::rules::Kind::Protect);
+        assert!(protections.all(|r| r.scope.serves("int")));
+    }
 
     /// The checks of LaTeX syntax work on LaTeX input only: for plain text and HTML they are suppressed, ticked or not.
     #[test]
