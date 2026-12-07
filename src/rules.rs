@@ -120,12 +120,14 @@ impl Scope {
 
 /// Rules whose checkbox the page sets automatically from the input or output format; presets neither set nor compare
 /// them (the user may still tick or untick them by hand until the format changes again).
-pub const AUTO_RULES: [(&str, Auto); 12] = [
+pub const AUTO_RULES: [(&str, Auto); 14] = [
     ("protect_babel_quotes", Auto::LatexInput),
     ("protect_latex_math", Auto::LatexInput),
     ("protect_latex_comments", Auto::LatexInput),
     ("protect_latex", Auto::LatexInput),
     ("protect_html", Auto::HtmlInput),
+    ("protect_markdown", Auto::MarkdownInput),
+    ("protect_markdown_inline", Auto::MarkdownInput),
     ("dash_dialogue", Auto::LatexOutput),
     ("dash_russian", Auto::LatexOutput),
     ("dash_joint", Auto::LatexOutput),
@@ -140,6 +142,7 @@ pub const AUTO_RULES: [(&str, Auto); 12] = [
 pub enum Auto {
     LatexInput,
     HtmlInput,
+    MarkdownInput,
     LatexOutput,
 }
 
@@ -512,6 +515,80 @@ fn build_rules() -> Vec<Rule> {
             )],
         },
         Rule {
+            id: "protect_markdown", group: G_LATEX,
+            title: "Не трогать разметку Markdown: блоки кода, списки, заголовки", class: Other,
+            hint: "не менять блоки кода ``` и с отступом, заголовок YAML, маркеры списков, заголовков и цитат, строки \
+                таблиц и разделители, отступы и два пробела в конце строки: «- пункт» остаётся пунктом списка.",
+            presets: NO_PRESET,
+            // Switched on automatically for Markdown input, with `protect_markdown_inline` after it. Markdown is
+            // otherwise typographed as plain text; this rule keeps its block structure strictly untouchable, from the
+            // largest constructs to the markers at a line start, because a protection overlapping text that an earlier
+            // step protected is skipped. Each step protects its whole match. Without back-references a closing fence
+            // is matched by its kind, not by its exact length: a nearly balanced construct is protected a little too
+            // far, which only leaves some text uncorrected.
+            scope: Scope::International,
+            kind: Kind::Protect,
+            steps: vec![
+                // YAML front matter: «---» on the first line, up to a line «---» or «...».
+                tpl(r"\A---[ \t]*\n[\s\S]*?\n(?:---|\.\.\.)[ \t]*(?:\n|\z)", ""),
+                // Fenced code, ``` or ~~~ with an optional info string, up to a closing fence or the end of the text.
+                tpl(r"(?m)^[ \t]{0,3}`{3,}[^`\n]*\n[\s\S]*?(?:^[ \t]{0,3}`{3,}[ \t]*$|\z)", ""),
+                tpl(r"(?m)^[ \t]{0,3}~{3,}[^\n]*\n[\s\S]*?(?:^[ \t]{0,3}~{3,}[ \t]*$|\z)", ""),
+                // Indented code: after a blank line (or at the start), lines indented by four spaces or a tab, with
+                // the blank lines between them (group 1). A paragraph of a list item indented so is protected too.
+                tpl(r"(?:\A|\n[ \t]*\n)((?:(?: {4}|\t)[^\n]*\n|[ \t]*\n)*(?: {4}|\t)[^\n]*)", ""),
+                // A hard line break: a backslash or two spaces at a line end.
+                tpl(r"(?m)(?:\\| {2,})$", ""),
+                // A table's delimiter row «| --- | :-: |», a thematic break «***», «- - -», and a setext underline.
+                tpl(r"(?m)^[ \t]*\|?(?:[ \t]*:?-+:?[ \t]*\|)+(?:[ \t]*:?-+:?[ \t]*)?$", ""),
+                tpl(r"(?m)^[ \t]{0,3}(?:(?:[-*_][ \t]*){3,}|=+[ \t]*|-+[ \t]*)$", ""),
+                // A reference definition «[label]: address "title"», a line of its own.
+                tpl(r#"(?m)^[ \t]{0,3}\[[^\]\n]+\]:[ \t]*\S+(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\)))?[ \t]*$"#, ""),
+                // The markers at a line start, quotation markers included: a list item (with a task box), a heading,
+                // and a quotation alone. A dialogue «- Привет» is a list item in Markdown, so it keeps its hyphen.
+                tpl(r"(?m)^[ \t]*(?:>[ \t]?)*[ \t]*(?:[-+*]|\d{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?", ""),
+                tpl(r"(?m)^[ \t]{0,3}(?:>[ \t]?)*#{1,6}(?:[ \t]+|$)", ""),
+                tpl(r"(?m)^[ \t]{0,3}(?:>[ \t]?)+", ""),
+                // The indentation of every other line, which Markdown reads as structure.
+                tpl(r"(?m)^[ \t]+", ""),
+            ],
+        },
+        Rule {
+            id: "protect_markdown_inline", group: G_LATEX,
+            title: "Не трогать код, ссылки и знаки разметки Markdown в тексте", class: Other,
+            hint: "не менять код в обратных апострофах, адреса ссылок, HTML, формулы $…$, экранирование и знаки \
+                * _ ~~ | `: «`a -- b`» и «[текст](a--b.html)» остаются как есть, а рядом с ними текст исправляется.",
+            presets: NO_PRESET,
+            // Switched on automatically for Markdown input, after `protect_markdown`. Inline constructs are
+            // protected as words: a rule may see them as context but never change them, so that «`код` - текст» and
+            // «[ссылка](адрес) - текст» still get their dash. Whole matches, except the HTML step (group 1).
+            scope: Scope::International,
+            kind: Kind::ProtectWord,
+            steps: vec![
+                // Code spans, ``…`` then `…`; neither crosses a blank line, so a stray backtick protects little.
+                tpl(r"``(?:[^`\n]|\n[^`\n]|`[^`\n])+?``", ""),
+                tpl(r"`(?:[^`\n]|\n[^`\n])+`", ""),
+                // Inline HTML: a comment, or a tag (an autolink <https://…> is one); its closing «>» stays outside,
+                // visible to the stateful `quotes` rule, as in `protect_html`. A lone «<» before a space is no tag.
+                tpl(r"(<!--[\s\S]*?--|</?[A-Za-z][^<>\n]*)>", ""),
+                tpl(r"&(?:[a-zA-Z][a-zA-Z0-9]*|#\d+|#[xX][0-9a-fA-F]+);", ""),
+                // A link or image destination with its optional title, from «](» to «)», one level of parentheses
+                // allowed in the address; a reference «][label]»; a footnote mark «[^1]».
+                tpl(r#"\]\((?:<[^>\n]*>|[^()\s]*(?:\([^()\s]*\)[^()\s]*)*)(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\)))?[ \t]*\)"#, ""),
+                tpl(r"\]\[[^\]\n]*\]", ""),
+                tpl(r"\[\^[^\]\n]+\]", ""),
+                // Mathematics: $$…$$, then $…$ opening and closing next to a non-space, so that «$5 и $10» is no
+                // formula.
+                tpl(r"\$\$[\s\S]+?\$\$", ""),
+                tpl(r"\$[^\s$](?:[^$\n]*[^\s$])?\$", ""),
+                // A backslash escape: \*, \_, \#, …
+                tpl(r"\\[!-/:-@\[-`{-~]", ""),
+                // Single characters: table pipes, emphasis and strikethrough markers, and any backtick left, which is
+                // never a quotation mark here.
+                tpl(r"\||\*+|_+|~~|`+", ""),
+            ],
+        },
+        Rule {
             id: "protect_urls", group: G_LINKS, title: "Не трогать веб-адреса (http://, https://, ftp://, www.)",
             hint: "не менять веб-адреса: «https://example.com/a--b», «www.site.ru/x - y» остаются как есть.",
             class: Other, presets: FROM_SPACES,
@@ -620,8 +697,10 @@ fn build_rules() -> Vec<Rule> {
         },
         // ── 2. Hyphens, dashes, and symbols (before punctuation spacing) ─────────────────────────────────────────
         Rule {
-            id: "ellipsis", group: G_SYMBOLS, title: "Многоточие «…» и пробел после него: «ушла…и» → «ушла… и»",
-            hint: "заменить три точки на многоточие и добавить пробел после него: «ушла...и» → «ушла… и».",
+            id: "ellipsis", group: G_SYMBOLS, title: "Многоточие и пробел после него: «ушла....и» → «ушла... и»",
+            hint: "привести многоточие к трём точкам («?..», «!..» — к двум) и добавить пробел после него: «ушла....и» \
+                → «ушла... и». Внутри оно хранится как «…»: в LaTeX выводится \\ldots, в остальных форматах — три \
+                точки.",
             class: Punct, presets: FROM_PUNCT,
             scope: Scope::Cyrillic,
             kind: Kind::Replace,
@@ -3637,6 +3716,8 @@ mod tests {
         ("remove_soft_hyphens", "пере\u{AD}нос и пере¬нос, A¬", "перенос и перенос, A¬"),
         ("protect_latex", "$a - b$ \\cite{a-b} % x - y", "$a - b$ \\cite{a-b} % x - y"),
         ("protect_html", "<a title=\"a - b\">x</a> &amp;Б", "<a title=\"a - b\">x</a> &amp;Б"),
+        ("protect_markdown", "- пункт\n```\na - b\n```", "- пункт\n```\na - b\n```"),
+        ("protect_markdown_inline", "`a -- b` и [x](a--b)", "`a -- b` и [x](a--b)"),
         ("hyphen_nibud", "кто нибудь и что - нибудь", "кто-нибудь и что-нибудь"),
         ("hyphen_nibud", "кто-небудь, что небудь, КТО-НЕБУДЬ", "кто-нибудь, что-нибудь, КТО-НИБУДЬ"),
         ("hyphen_iz_za", "Из за угла, из - под стола, из под\nнего; изза", "Из-за угла, из-под стола, из-под\nнего; изза"),
@@ -4147,7 +4228,7 @@ mod tests {
         assert_eq!(marked.text(), "«Он <...> ушёл»");
         marked.choose(0, 1);
         assert_eq!(marked.export(crate::formats::Format::Latex, crate::formats::Format::Latex), "«Он \\skipped{} ушёл»");
-        assert_eq!(marked.export(crate::formats::Format::Plain, crate::formats::Format::Plain), "«Он <…> ушёл»");
+        assert_eq!(marked.export(crate::formats::Format::Plain, crate::formats::Format::Plain), "«Он <...> ушёл»");
     }
 
     #[test]

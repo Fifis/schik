@@ -21,6 +21,7 @@
   <link data-trunk rel="copy-file" href="shared/.htaccess">
   <link data-trunk rel="copy-file" href="shared/i18n.js" data-target-path="shared">
   <link data-trunk rel="copy-file" href="static/test.txt">
+  <link data-trunk rel="copy-file" href="static/test.md">
   <link data-trunk rel="copy-file" href="static/test.tex">
   <link data-trunk rel="copy-file" href="static/test.html">
   <!-- The language links (shared with the other tools of the triad): they remember the choice and carry the input
@@ -51,9 +52,9 @@
       <fieldset class="formats">
         <legend>{{formats.input}}</legend>
         <label><input type="radio" name="input-format" value="plain" checked> {{format.plain}}</label>
-        <label class="planned" title="{{planned}}"><input type="radio" name="input-format" value="markdown" disabled> Markdown</label>
-        <label><input type="radio" name="input-format" value="latex"> LaTeX</label>
+        <label><input type="radio" name="input-format" value="markdown"> Markdown</label>
         <label><input type="radio" name="input-format" value="html"> HTML</label>
+        <label><input type="radio" name="input-format" value="latex"> LaTeX</label>
       </fieldset>
     </section>
     <section class="pane pane-output">
@@ -63,9 +64,9 @@
       <fieldset class="formats">
         <legend>{{formats.output}}</legend>
         <label><input type="radio" name="output-format" value="plain" checked> {{format.plain}}</label>
-        <label class="planned" title="{{planned}}"><input type="radio" name="output-format" value="markdown" disabled> Markdown</label>
-        <label><input type="radio" name="output-format" value="latex"> LaTeX</label>
+        <label><input type="radio" name="output-format" value="markdown"> Markdown</label>
         <label><input type="radio" name="output-format" value="html"> HTML</label>
+        <label><input type="radio" name="output-format" value="latex"> LaTeX</label>
         <!-- What to do with the preamble of a LaTeX document; applies to LaTeX output only. -->
         <label class="preamble">{{preamble.label}}
           <select id="latex-preamble">

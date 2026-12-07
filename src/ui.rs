@@ -570,6 +570,7 @@ fn copy_all() {
 fn sample_file(format: Format) -> &'static str {
     match format {
         Format::Plain => "test.txt",
+        Format::Markdown => "test.md",
         Format::Latex => "test.tex",
         Format::Html => "test.html",
     }

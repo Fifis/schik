@@ -188,12 +188,14 @@ impl Settings {
     /// * LaTeX input: the protection of babel macros (`",`, `"=`, `"---` …), formulae, commands, and comments, which
     ///   exist only in LaTeX (in plain text `"Привет",мир` is an ordinary quotation needing a space after the comma);
     /// * HTML input: the protection of tags, comments, scripts, and code;
+    /// * Markdown input: the protection of code, link addresses, inline HTML, formulae, and the markup characters;
     /// * LaTeX output: the babel dashes, ellipsis macros, breakable hyphens, and the warning about «₽».
     pub fn sync_auto_rules(&mut self) {
         for (id, condition) in AUTO_RULES {
             let on = match condition {
                 Auto::LatexInput => self.input_format == Format::Latex,
                 Auto::HtmlInput => self.input_format == Format::Html,
+                Auto::MarkdownInput => self.input_format == Format::Markdown,
                 Auto::LatexOutput => self.output_format == Format::Latex,
             };
             self.set_enabled(id, on);

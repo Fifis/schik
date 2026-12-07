@@ -447,6 +447,7 @@ impl Marked {
             if self.links && URL_WHOLE.is_match(run) && let Some(link) = formats::link_markup(run, to) {
                 return link;
             }
+            // Markdown included: its code, addresses, and markup are copied exactly, a «…» in a code span too.
             if to == from && to != Format::Plain {
                 return run.to_owned();
             }
@@ -470,11 +471,11 @@ impl Marked {
 
     /// The text converted to the output format run by run, so that the output pane can colour each run.
     ///
-    /// From HTML to plain text the markup is stripped: tags, comments, scripts, and styles vanish, the text of
+    /// From HTML to plain text or Markdown the markup is stripped: tags, comments, scripts, and styles vanish, the text of
     /// `<pre>` and `<code>` stays, the remaining entities (`&lt;`, `&amp;`) are decoded, and `<br>` or the end of a
     /// block (`</p>`, `</li>`, …) becomes a line break unless one already follows it in the source.
     fn exported_runs(&self, to: Format, from: Format) -> Vec<(Mark, String)> {
-        let strip = from == Format::Html && to == Format::Plain;
+        let strip = from == Format::Html && matches!(to, Format::Plain | Format::Markdown);
         let mut out = Vec::new();
         // The previous run was an element, whose unprotected closing «>» opens this run and must go.
         let mut drop_gt = false;
@@ -687,7 +688,7 @@ pub fn typograph(input: &str, settings: &Settings) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rules::{Rep, Step, rule_by_id};
+    use crate::rules::{Rep, Scope, Step, rule_by_id};
     use regex::Regex;
 
     fn step(pattern: &str, template: &'static str) -> Step {
@@ -696,6 +697,57 @@ mod tests {
 
     const fn class(c: ChangeClass) -> Mark {
         Mark::Class(c)
+    }
+
+    /// Markdown through the whole pipeline: the prose is typographed as plain text, but code, link addresses, list
+    /// markers, the front matter, a hard line break, and every backtick are kept. The same text read as plain text
+    /// shows what the protection holds back: a dialogue dash for the list hyphen, dashes and quotation marks in the
+    /// code, and the hard line break lost.
+    #[test]
+    fn markdown_input_keeps_its_markup_and_typographs_its_prose() {
+        let source = "---\ntitle: a - b\n---\n- пункт - один...\n\nКод `a -- b` и [ссылка](http://x.ru/a--b) - всё.  \n\
+            ```\nx = \"a - b\"...\n```\n";
+        let mut settings = crate::settings::Settings::default();
+        settings.input_format = Format::Markdown;
+        settings.output_format = Format::Markdown;
+        settings.sync_auto_rules();
+        assert!(settings.is_enabled("protect_markdown"));
+        let markdown = typograph(source, &settings).marked.export(Format::Markdown, Format::Markdown);
+        assert_eq!(
+            markdown,
+            "---\ntitle: a - b\n---\n- пункт\u{A0}— один...\n\nКод `a -- b` и\u{A0}[ссылка](http://x.ru/a--b)\u{A0}— всё.  \n\
+             ```\nx = \"a - b\"...\n```\n"
+        );
+        // Plain text input, the same options otherwise: no protection, so the markup is treated as prose.
+        settings.input_format = Format::Plain;
+        settings.sync_auto_rules();
+        assert!(!settings.is_enabled("protect_markdown"));
+        let plain = typograph(source, &settings).marked.export(Format::Markdown, Format::Plain);
+        assert_eq!(
+            plain,
+            "---\ntitle: a\u{A0}— b\n---\n—\u{A0}пункт\u{A0}— один...\n\nКод `a — b` и\u{A0}[ссылка](http://x.ru/a--b)\u{A0}— \
+             всё.\n```\nx = «a\u{A0}— b»...\n```\n"
+        );
+    }
+
+    /// Step D2 through the whole pipeline: on each page, with every rule ticked (paranoia), a Russian passage is
+    /// changed only by rules whose scope serves that page; on the Russian page some Russian-only rules do act, and on
+    /// the others some International rules do, so that neither half of the assertion holds vacuously.
+    #[test]
+    fn a_page_runs_only_the_rules_of_its_language() {
+        let passage = "Он сказал: \"Привет - мир\" в 1991-1999 гг... А.С.Пушкин , 5000 руб. 3x4 (c) и т.д.";
+        for locale in ["ru", "uk", "en", "fr", "int"] {
+            let mut settings = crate::settings::Settings::default();
+            settings.apply_preset("paranoia");
+            settings.locale = Some(locale.to_owned());
+            let outcome = typograph(passage, &settings);
+            let scope_of = |count: &RuleCount| rule_by_id(count.id).unwrap().scope;
+            let foreign: Vec<&str> =
+                outcome.counts.iter().filter(|c| !scope_of(c).serves(locale)).map(|c| c.id).collect();
+            assert!(foreign.is_empty(), "on the {locale} page: {foreign:?}");
+            let expected = if locale == "ru" { Scope::Russian } else { Scope::International };
+            assert!(outcome.counts.iter().any(|c| scope_of(c) == expected), "{locale}: none of {expected:?}");
+        }
     }
 
     #[test]

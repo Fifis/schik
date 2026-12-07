@@ -1,6 +1,9 @@
-//! Conversion between the three formats. Internally the text is always plain Unicode: every typographic distinction
-//! that Unicode can express (U+00A0, U+202F, «», —, …) is stored as the character itself, so import and export are
-//! simple, almost lossless character mappings.
+//! Conversion between the four formats: plain text, Markdown, HTML, and LaTeX. Internally the text is always plain
+//! Unicode: every typographic distinction that Unicode can express (U+00A0, U+202F, «», —, …) is stored as the
+//! character itself, so import and export are simple, almost lossless character mappings. Markdown is read and written
+//! like plain text; its markup is kept from the rules by `protect_markdown`, not converted. The ellipsis «…» is the one
+//! exception to «the character itself»: by the owner's choice, plain text, Markdown, and HTML write it as three full
+//! stops, and only LaTeX writes a command for it.
 
 use regex::{Captures, Regex};
 use serde::{Deserialize, Serialize};
@@ -12,6 +15,7 @@ use std::{str::FromStr, sync::LazyLock};
 pub enum Format {
     #[default]
     Plain,
+    Markdown,
     Latex,
     Html,
 }
@@ -21,6 +25,7 @@ impl Format {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Plain => "plain",
+            Self::Markdown => "markdown",
             Self::Latex => "latex",
             Self::Html => "html",
         }
@@ -32,6 +37,7 @@ impl FromStr for Format {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s {
             "plain" => Ok(Self::Plain),
+            "markdown" => Ok(Self::Markdown),
             "latex" => Ok(Self::Latex),
             "html" => Ok(Self::Html),
             other => Err(format!("неизвестный формат «{other}»")),
@@ -84,11 +90,11 @@ const fn semantic(ch: char) -> Option<(&'static str, &'static str, Option<&'stat
         DASH_RU => Some(("\u{A0}— ", " \"--- ", None)),
         DASH_DIALOGUE => Some(("—\u{A0}", "\"--* ", None)),
         DASH_JOINT => Some(("—", "\"--~", None)),
-        ELLIPSIS_T => Some(("…", "\\ldotst{}", None)),
+        ELLIPSIS_T => Some(("...", "\\ldotst{}", None)),
         ELLIPSIS_Q => Some(("?..", "\\ldotsq{}", None)),
         ELLIPSIS_E => Some(("!..", "\\ldotse{}", None)),
         HYPHEN_BREAKABLE => Some(("-", "\"=", None)),
-        SKIPPED => Some(("<…>", "\\skipped{}", None)),
+        SKIPPED => Some(("<...>", "\\skipped{}", None)),
         QUOTE_TEX_OPEN => Some(("“", "``", None)),
         RANGE_OPEN => Some(("", "\\mbox{", Some("<nobr>"))),
         RANGE_CLOSE => Some(("", "}", Some("</nobr>"))),
@@ -103,7 +109,7 @@ const fn semantic(ch: char) -> Option<(&'static str, &'static str, Option<&'stat
 const HTML_ENTITIES: &[(char, &str)] = &[
     ('\u{A0}', "&nbsp;"), ('\u{202F}', "&#8239;"), ('\u{2011}', "&#8209;"), ('\u{2009}', "&thinsp;"), ('—', "&mdash;"), ('–', "&ndash;"),
     ('«', "&laquo;"), ('»', "&raquo;"), ('„', "&bdquo;"), ('“', "&ldquo;"), ('”', "&rdquo;"), ('‘', "&lsquo;"),
-    ('’', "&rsquo;"), ('…', "&hellip;"), ('\u{AD}', "&shy;"), ('©', "&copy;"), ('®', "&reg;"), ('™', "&trade;"),
+    ('’', "&rsquo;"), ('\u{AD}', "&shy;"), ('©', "&copy;"), ('®', "&reg;"), ('™', "&trade;"),
     ('±', "&plusmn;"), ('×', "&times;"), ('−', "&minus;"), ('°', "&deg;"), ('№', "&#8470;"), ('§', "&sect;"),
     ('²', "&sup2;"), ('³', "&sup3;"), ('≈', "&asymp;"), ('≠', "&ne;"), ('≤', "&le;"), ('≥', "&ge;"), ('←', "&larr;"),
     ('→', "&rarr;"), ('•', "&bull;"), ('′', "&prime;"), ('″', "&Prime;"), ('½', "&frac12;"), ('¼', "&frac14;"),
@@ -112,7 +118,7 @@ const HTML_ENTITIES: &[(char, &str)] = &[
 /// Named entities that are decoded on import but never produced on export (the characters are written as they are).
 const HTML_DECODE_ONLY: &[(char, &str)] = &[
     ('"', "&quot;"), ('\'', "&apos;"), ('\u{2002}', "&ensp;"), ('\u{2003}', "&emsp;"), ('\u{200A}', "&hairsp;"),
-    ('‚', "&sbquo;"), ('·', "&middot;"), ('¶', "&para;"), ('‹', "&lsaquo;"), ('›', "&rsaquo;"),
+    ('‚', "&sbquo;"), ('·', "&middot;"), ('¶', "&para;"), ('‹', "&lsaquo;"), ('›', "&rsaquo;"), ('…', "&hellip;"),
 ];
 /// Characters that are markup in HTML; escaped only when the text did not come from HTML.
 const HTML_MARKUP: &[(char, &str)] = &[('&', "&amp;"), ('<', "&lt;"), ('>', "&gt;")];
@@ -138,10 +144,11 @@ const LATEX_MARKUP: &[(char, &str)] = &[
 ];
 
 /// Convert internal Unicode text to the output format. Markup characters are escaped only for a cross-format
-/// conversion: HTML → HTML must keep its tags, plain → HTML must not let «<» become a tag.
+/// conversion: HTML → HTML must keep its tags, plain → HTML must not let «<» become a tag. Markdown output is plain
+/// text: nothing is escaped, since Markdown input keeps its markup and plain text is taken to be Markdown already.
 pub fn export(text: &str, to: Format, from: Format) -> String {
     let (commands, markup): (&[(char, &str)], &[(char, &str)]) = match to {
-        Format::Plain => (&[], &[]),
+        Format::Plain | Format::Markdown => (&[], &[]),
         Format::Html => (HTML_ENTITIES, HTML_MARKUP),
         Format::Latex => (LATEX_COMMANDS, LATEX_MARKUP),
     };
@@ -151,7 +158,7 @@ pub fn export(text: &str, to: Format, from: Format) -> String {
         // Semantic markers expand into their plain form (entity-encoded for HTML) or their LaTeX command.
         if let Some((plain, latex, html)) = semantic(ch) {
             match to {
-                Format::Plain => out.push_str(plain),
+                Format::Plain | Format::Markdown => out.push_str(plain),
                 Format::Latex => out.push_str(latex),
                 // A marker with markup of its own (`<nobr>`) writes it as it is.
                 Format::Html if html.is_some() => out.push_str(html.unwrap_or_default()),
@@ -171,6 +178,11 @@ pub fn export(text: &str, to: Format, from: Format) -> String {
         if ch == '\u{301}' && to == Format::Latex {
             let vowel = out.pop().map(String::from).unwrap_or_default();
             out.push_str(&format!("\\'{{{vowel}}}"));
+            continue;
+        }
+        // The ellipsis is written out as three full stops everywhere but in LaTeX (see the module description).
+        if ch == '…' && to != Format::Latex {
+            out.push_str("...");
             continue;
         }
         let mapped = commands.iter().chain(markup.iter().filter(|_| escape_markup)).find(|(c, _)| *c == ch);
@@ -264,7 +276,8 @@ pub fn import(text: &str, from: Format) -> (String, Vec<String>) {
     // Nothing is unsupported at the moment; the list stays for future formats and constructs.
     let warnings = Vec::new();
     let out = match from {
-        Format::Plain => text.to_owned(),
+        // Markdown is plain text whose markup `protect_markdown` keeps from the rules; entities stay as written.
+        Format::Plain | Format::Markdown => text.to_owned(),
         // Entities are decoded in the text only, between the markup parts; the markup itself is then protected from
         // the rules by `protect_html`, switched on for HTML input.
         Format::Html => {
@@ -461,12 +474,13 @@ pub fn split_latex_document(text: &str) -> (&str, &str, &str) {
     (&text[..body_start], &text[body_start..body_end], &text[body_end..])
 }
 
-/// The markup of a link for HTML or LaTeX output; `None` for plain text. An address without a scheme (`www.…`)
+/// The markup of a link for HTML or LaTeX output; `None` for plain text and Markdown (where an address is a link as
+/// it stands). An address without a scheme (`www.…`)
 /// gets `https://` in the HTML `href`. LaTeX's `\url` (package `url` or `hyperref`) reads its argument verbatim, so
 /// `%`, `#`, and `_` need no escaping there.
 pub fn link_markup(url: &str, to: Format) -> Option<String> {
     match to {
-        Format::Plain => None,
+        Format::Plain | Format::Markdown => None,
         Format::Latex => Some(format!("\\url{{{url}}}")),
         Format::Html => {
             let href = if url.contains("://") { url.to_owned() } else { format!("https://{url}") };
@@ -628,11 +642,27 @@ mod tests {
         );
     }
 
+    /// The owner's rule: no «…» in plain text, Markdown, or HTML output, only three full stops; LaTeX keeps its
+    /// command. An ellipsis in the input, typed or as `&hellip;`, is written the same way; Markdown is not escaped.
+    #[test]
+    fn the_ellipsis_is_three_full_stops_except_in_latex() {
+        for to in [Format::Plain, Format::Markdown, Format::Html] {
+            assert_eq!(export("Ну… и что", to, Format::Plain), "Ну... и что", "{to:?}");
+        }
+        assert_eq!(export("Ну… и что", Format::Latex, Format::Plain), "Ну\\ldots{} и что");
+        assert_eq!(import("Ну&hellip; и&nbsp;что", Format::Html).0, "Ну… и\u{A0}что");
+        assert_eq!(export("a <b> *c* `d`", Format::Markdown, Format::Plain), "a <b> *c* `d`");
+        assert_eq!(import("a &mdash; `b`", Format::Markdown).0, "a &mdash; `b`");
+        assert_eq!("markdown".parse::<Format>(), Ok(Format::Markdown));
+        assert_eq!(Format::Markdown.as_str(), "markdown");
+    }
+
     #[test]
     fn semantic_markers_expand_per_format() {
         let text: String =
             [DASH_RU, DASH_DIALOGUE, DASH_JOINT, ELLIPSIS_T, ELLIPSIS_Q, ELLIPSIS_E, HYPHEN_BREAKABLE, SKIPPED].iter().collect();
-        assert_eq!(export(&text, Format::Plain, Format::Plain), "\u{A0}— —\u{A0}—…?..!..-<…>");
+        assert_eq!(export(&text, Format::Plain, Format::Plain), "\u{A0}— —\u{A0}—...?..!..-<...>");
+        assert_eq!(export(&text, Format::Markdown, Format::Markdown), "\u{A0}— —\u{A0}—...?..!..-<...>");
         assert_eq!(
             export(&text, Format::Latex, Format::Plain),
             " \"--- \"--* \"--~\\ldotst{}\\ldotsq{}\\ldotse{}\"=\\skipped{}"
@@ -640,7 +670,7 @@ mod tests {
         // HTML → HTML: even without cross-format escaping, the «<» of a marker's plain form is escaped.
         assert_eq!(
             export(&text, Format::Html, Format::Html),
-            "&nbsp;&mdash; &mdash;&nbsp;&mdash;&hellip;?..!..-&lt;&hellip;&gt;"
+            "&nbsp;&mdash; &mdash;&nbsp;&mdash;...?..!..-&lt;...&gt;"
         );
         assert_eq!(export("a\u{2011}b\u{2009}c", Format::Latex, Format::Latex), "a\"~b\\,c");
     }
