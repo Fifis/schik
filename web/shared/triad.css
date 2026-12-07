@@ -4,7 +4,14 @@
    Each application loads this file first and then its own web/app.css, which sets the three accent tokens and adds
    its layout and annotation classes. Contrast against --bg (WCAG 2): --fg 14.4 : 1, --muted 7.0 : 1; accents used for
    borders and focus rings exceed 3 : 1, and --accent-text exceeds 4.5 : 1. Every application sizes its input and
-   output text fields with --pane-height. */
+   output text fields with --pane-height.
+
+   The page skeleton below is the same in all three pages, from top to bottom: the title (.app-header); the two panes
+   (.pane-input, .pane-output), each with a header line (.pane-header) and a row of format radios (.formats) under its
+   text field (.pane-text); the Process button in the application's accent (.process), with Ёпрст's decision
+   buttons beneath it; the summary of the last run (.summary); the always-visible options (.options); the journal
+   (.console); and the closing line (.app-footer). The grid areas of .workspace place them; narrow screens stack them
+   in one column. */
 
 :root {
   color-scheme: dark;
@@ -22,11 +29,6 @@
   --accent-text: #c4c8ce;
   --on-accent: #0b0f14;
 
-  /* The Process button, identical in the three applications: dark text, because white on #02cc5a reaches only
-     2.2 : 1, whereas #0b0f14 reaches 9 : 1. */
-  --process: #02cc5a;
-  --process-fg: #0b0f14;
-
   /* Warnings and undecided places, legible on --bg and --surface (6.2 : 1 and 5.6 : 1). */
   --alert: #ff5c6c;
 
@@ -41,6 +43,12 @@
      shrink with a mobile browser's toolbars instead of hiding beneath them. */
   --pane-height: 50dvh;
 
+  /* Leading of the summary, after LaTeX's \setstretch{0.9}: the stretch multiplies \baselineskip, which LaTeX sets
+     at 1.2 times the font size, so the line height becomes 0.9 × 1.2 = 1.08 rather than a literal 0.9. Setting
+     --summary-stretch to 0.75 would give 0.9 exactly, with touching ascenders and descenders. */
+  --baselineskip: 1.2;
+  --summary-stretch: 0.9;
+
   background: var(--bg);
   color: var(--fg);
   font: 16px/1.5 var(--font-ui);
@@ -48,7 +56,7 @@
 
 *, *::before, *::after { box-sizing: border-box; }
 
-body { margin: 0; }
+body { max-width: 1800px; margin: 0 auto; padding: 0 clamp(0.5rem, 1.5vw, 1.5rem); }
 
 a { color: var(--accent-text); }
 
@@ -85,4 +93,141 @@ fieldset { border: 1px solid var(--line); border-radius: var(--radius); }
   border-top: 1px solid var(--line);
   color: var(--muted);
   font-size: 0.8rem;
+}
+
+/* ── Page skeleton ─────────────────────────────────────────────────────────────────────────────────────────────── */
+
+.app-header h1 { margin: 0.6rem 0; font-size: 1.6rem; font-weight: 650; }
+.app-header small { color: var(--muted); font-size: 0.9rem; font-weight: normal; }
+
+.workspace {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-areas: "input output" "actions actions" "summary summary" "options options" "console console";
+  gap: 0.75rem 2%;
+}
+.pane-input { grid-area: input; }
+.pane-output { grid-area: output; }
+.actions { grid-area: actions; }
+.summary { grid-area: summary; }
+.options { grid-area: options; }
+.console { grid-area: console; }
+
+/* A pane: its header line (the label on the left, a button flush with the right edge of the field), the text field,
+   and the format radios. */
+.pane { display: flex; flex-direction: column; min-width: 0; }
+.pane-header {
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.3rem;
+  font-weight: 600;
+}
+.pane-header button { font-weight: normal; }
+
+.pane-text {
+  width: 100%;
+  height: var(--pane-height);
+  padding: 0.5rem 0.6rem;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--fg);
+  font: 1rem/1.5 var(--font-pane);
+  overflow: auto;
+  resize: none;
+  /* Line breaks and spaces are shown exactly as in the text, but long lines wrap. */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* An output that no longer corresponds to the input or the options: dimmed until the next press of Process. */
+.pane-text.stale { opacity: 0.55; border-style: dashed; }
+
+.formats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.2rem 0.9rem;
+  margin: 0;
+  border: 0;
+  padding: 0.35rem 0 0;
+  font-size: 0.9rem;
+}
+/* A floated legend is laid out like any other child, so that it stands on the same line as the radios. */
+.formats legend { float: left; padding: 0; color: var(--muted); }
+/* Formats announced but not yet implemented: visible, greyed, and impossible to select. */
+.formats .planned { color: var(--muted); cursor: not-allowed; }
+
+/* Icons are drawn inline in the page (no icon font is downloaded) and take the colour of the button text. */
+.icon { flex: none; width: 1em; height: 1em; }
+.with-icon { display: inline-flex; align-items: center; gap: 0.4em; }
+
+/* The Process button: a third of the page wide, centred, filled with the application's accent; the label takes
+   --on-accent, which every application chooses to exceed 4.5 : 1 on its accent. */
+.actions { display: flex; flex-direction: column; align-items: center; gap: 0.5rem; }
+.process {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5em;
+  width: 33%;
+  padding: 0.5rem 1rem;
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 700;
+}
+.process:hover:not(:disabled) { border-color: var(--fg); }
+/* Further buttons under Process (Ёпрст's decisions): two columns, each as wide as Process itself. */
+.action-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 33%);
+  justify-content: center;
+  gap: 0.4rem 1%;
+  width: 100%;
+}
+
+/* The summary of the last run: statistics and the rules that fired, in plain language and close leading. */
+.summary {
+  min-height: 3.5em;
+  color: var(--muted);
+  font-size: 0.92rem;
+  line-height: calc(var(--baselineskip) * var(--summary-stretch));
+}
+.summary p, .summary div { margin: 0 0 0.3em; }
+.summary b { color: var(--fg); }
+.summary h3 { margin: 0.5em 0 0.2em; color: var(--fg); font-size: 0.92rem; }
+
+/* The options are always in view: no folding, no menu. */
+.options { border: 1px solid var(--line); border-radius: var(--radius); padding: 0.5rem 0.8rem 0.8rem; }
+.options > h2, .console > h2 { margin: 0 0 0.4rem; font-size: 1rem; font-weight: 600; }
+/* Option groups side by side, as many as the width allows, each option on a line of its own. */
+.options-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); gap: 0.75rem 1.5rem; }
+.options-grid fieldset { min-width: 0; margin: 0; padding: 0.3rem 0.75rem 0.6rem; }
+.options-grid legend { font-weight: 600; }
+.options-grid label { display: block; padding: 0.1rem 0; font-size: 0.9rem; }
+
+/* The journal: timestamped lines about loading, processing, and copying; never the text itself. */
+.console pre {
+  height: 8rem;
+  margin: 0;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 0.4rem;
+  background: var(--surface);
+  font: 0.8rem/1.4 var(--font-pane);
+  white-space: pre-wrap;
+}
+
+/* Narrow screens: one column, with Process between the input and the output. */
+@media (max-width: 48rem) {
+  .workspace {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "input" "actions" "output" "summary" "options" "console";
+  }
+  .process { width: 100%; }
+  .action-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

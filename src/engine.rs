@@ -623,7 +623,7 @@ pub struct RuleCount {
     pub n: usize,
 }
 
-/// The result of one press of the «Обработать» button.
+/// The result of one press of the «Оттипографить» button.
 #[derive(Clone, Debug, Default)]
 pub struct Outcome {
     pub marked: Marked,

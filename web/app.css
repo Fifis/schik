@@ -1,6 +1,6 @@
-/* ШиК — application layout, the crimson accent, and the highlight categories. The colours, fonts, and form controls
-   come from shared/triad.css, which the page loads first. Colours of the five highlight categories are defined once
-   as variables. */
+/* ШиК — the crimson accent, the highlight categories, and the layout within the options block. The colours, fonts,
+   form controls, and the page skeleton (panes, Process, summary, options, journal) come from shared/triad.css, which
+   the page loads first. Colours of the five highlight categories are defined once as variables. */
 :root {
   --accent: #dc143c;        /* crimson: 3.7 : 1 against --bg, for borders and focus rings */
   --accent-text: #ff6b81;   /* 6.7 : 1, for links and emphasised text */
@@ -15,36 +15,8 @@
   --c-amb: var(--alert);
 }
 
-body { margin: 0 auto; padding: 0 1%; max-width: 1800px; }
-header h1 { font-size: 1.6rem; margin: 0.6rem 0; }
-header small { font-size: 0.9rem; color: var(--muted); font-weight: normal; }
 h3 { font-size: 1rem; margin: 0.8rem 0 0.4rem; }
 
-/* Two panes of 49% each with a 2% gap. */
-.panes { display: flex; gap: 2%; }
-.pane { width: 49%; display: flex; flex-direction: column; }
-.pane-title { font-weight: bold; margin-bottom: 0.3rem; display: flex; justify-content: space-between; }
-
-#input, .output {
-  box-sizing: border-box;
-  width: 100%;
-  height: var(--pane-height);  /* half the window, shared by the triad */
-  resize: vertical;
-  overflow: auto;
-  padding: 0.5rem;
-  border: 1px solid var(--accent);
-  border-radius: var(--radius);
-  font: 15px/1.5 var(--font-pane);
-  color: var(--fg);
-  background: var(--surface);
-  /* Keep line breaks and spaces exactly as in the text, but wrap long lines. */
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.formats { border: none; padding: 0.3rem 0; margin: 0; }
-.formats legend { float: left; margin-right: 0.6rem; color: var(--muted); }
-.formats label { margin-right: 0.8rem; }
 .formats label.preamble { white-space: nowrap; color: var(--muted); }
 .formats select:disabled { opacity: 0.5; }
 
@@ -60,7 +32,6 @@ h3 { font-size: 1rem; margin: 0.8rem 0 0.4rem; }
    they take the colour of the change they stand for, if any. */
 .amb { cursor: pointer; }
 .amb-pending { color: var(--c-amb); font-weight: bold; text-decoration: underline wavy var(--c-amb); }
-.amb-tools { margin-left: 1rem; }
 .amb-tools[hidden] { display: none; }
 
 /* The menu under an ambiguous place. */
@@ -82,20 +53,12 @@ h3 { font-size: 1rem; margin: 0.8rem 0 0.4rem; }
 .choice-title { color: var(--muted); font-size: 0.8rem; }
 .choice-menu button { text-align: left; font-family: var(--font-pane); }
 label.block { display: block; }
-.legend { margin-left: 1rem; color: var(--muted); }
+.legend { color: var(--muted); }
 .legend .chg { padding: 0 0.3rem; color: var(--fg); }
 
-.actions { margin: 0.6rem 0; }
-button { padding: 0.25rem 0.8rem; }
-button.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
 button.active { outline: 2px solid var(--accent); }
 
-.report { min-height: 3.6em; line-height: 1.2; font-size: 0.92rem; color: var(--muted); }
-.report b { color: var(--fg); }
-
-/* The settings panel: presets on the left, the long grouped checkbox list on the right. */
-.settings { border: 1px solid var(--line); border-radius: 4px; padding: 0.4rem 0.8rem; margin: 0.6rem 0; }
-.settings summary { cursor: pointer; font-weight: bold; }
+/* The options block: presets on the left, the long grouped checkbox list on the right. */
 .settings-grid { display: grid; grid-template-columns: minmax(16rem, 1fr) 3fr; gap: 1.5rem; }
 .presets { display: flex; flex-direction: column; gap: 0.3rem; align-items: stretch; }
 .presets button { text-align: left; }
@@ -119,20 +82,7 @@ button.active { outline: 2px solid var(--accent); }
 #latex-envs { width: 100%; box-sizing: border-box; }
 .swatch { display: inline-block; width: 0.7em; height: 0.7em; margin: 0 0.35em; border-radius: 2px; }
 
-#log {
-  height: 8rem;
-  overflow: auto;
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  padding: 0.4rem;
-  font-size: 0.8rem;
-  white-space: pre-wrap;
-}
-
-
-/* Narrow screens: the panes stack. */
-@media (max-width: 800px) {
-  .panes { flex-direction: column; }
-  .pane { width: 100%; }
+/* Narrow screens (the breakpoint of the shared skeleton): the options fall into one column too. */
+@media (max-width: 48rem) {
   .settings-grid { grid-template-columns: 1fr; }
 }

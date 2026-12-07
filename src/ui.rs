@@ -257,7 +257,7 @@ fn build_preset_buttons() {
 
 // ── Actions ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
-/// The «Обработать» button: read the controls, typograph the left pane, show the result on the right.
+/// The «Оттипографить» button: read the controls, typograph the left pane, show the result on the right.
 fn process_clicked() {
     let input = by_id("input").dyn_into::<HtmlTextAreaElement>().expect("#input is a textarea").value();
     STATE.with_borrow_mut(|st| {
@@ -269,6 +269,7 @@ fn process_clicked() {
         let text_key = hash_of(&input);
         if st.last.as_ref().is_some_and(|last| last.key == key) {
             log("Текст и настройки не изменились: повторная обработка пропущена.");
+            clear_stale();
             return;
         }
 
@@ -312,7 +313,26 @@ fn process_clicked() {
 
         st.last = Some(LastRun { marked: outcome.marked, input_format: st.settings.input_format, key, text_key });
         render_output(st);
+        clear_stale();
     });
+}
+
+/// Mark the output as out of date: the input or a processing option changed after the last run. Nothing is computed
+/// (the triad processes only on «Оттипографить» or Ctrl+Enter); the pane is dimmed until the next run, and the journal
+/// says so once per change from current to stale. Must not be called while `STATE` is borrowed.
+fn mark_stale(reason: &str) {
+    let has_result = STATE.with_borrow(|st| st.last.is_some());
+    let classes = by_id("output").class_list();
+    if has_result && !classes.contains("stale") {
+        let _ = classes.add_1("stale");
+        log(&format!("{reason}: результат устарел, нажмите «Оттипографить»."));
+    }
+}
+
+/// The output corresponds again to the input and the options. Re-rendering alone (another output format, a decision)
+/// does not call this: it changes the presentation of a result, not its currency.
+fn clear_stale() {
+    let _ = by_id("output").class_list().remove_1("stale");
 }
 
 /// Draw the last result in the output pane in the currently selected output format.
@@ -591,30 +611,32 @@ pub fn start() {
                 let state = if st.settings.is_enabled("protect_babel_quotes") { "включена" } else { "выключена" };
                 log(&format!("Входной формат: {}; защита макросов babel {state}.", st.settings.input_format.as_str()));
             });
+            mark_stale("Входной формат изменён");
         });
     }
 
-    // Changing the output format re-renders the last result. If it also switches the automatic rules (the LaTeX
-    // group for LaTeX output), the text is processed again, keeping the decisions already made.
+    // Changing the output format re-renders the last result at once. If it also switches the automatic rules (the
+    // LaTeX group for LaTeX output), the result no longer matches the settings: it is marked stale, and the next run
+    // applies the rules, keeping the decisions already made (decision D5 of the triad; formerly it re-processed).
     for radio in select_all("input[name='output-format']") {
         on(&radio, "change", |_| {
-            let rerun = STATE.with_borrow_mut(|st| {
+            let rules_switched = STATE.with_borrow_mut(|st| {
                 let before = st.settings.to_json();
                 read_settings_from_dom(&mut st.settings);
                 st.settings.sync_auto_rules();
                 write_settings_to_dom(&st.settings);
-                let changed = st.settings.to_json() != before && st.last.is_some();
-                if !changed {
-                    render_output(st);
-                }
-                changed
+                render_output(st);
+                st.settings.to_json() != before
             });
-            if rerun {
-                log("Выходной формат сменился: правила LaTeX переключены, текст обработан заново.");
-                process_clicked();
+            if rules_switched {
+                mark_stale("Выходной формат сменился и переключил правила LaTeX");
             }
         });
     }
+
+    // Edits of the text and changes of any processing option only mark the output stale.
+    on(&by_id("input"), "input", |_| mark_stale("Исходный текст изменён"));
+    on(&by_id("options"), "change", |_| mark_stale("Параметры изменены"));
 
     // The LaTeX preamble only changes what is put around the body on export: the last result is re-rendered at once.
     on(&by_id("latex-preamble"), "change", |_| {
@@ -637,6 +659,7 @@ pub fn start() {
                 write_settings_to_dom(&st.settings);
             });
             log(&format!("Выбрана предустановка «{preset}»."));
+            mark_stale("Предустановка сменилась");
         });
     }
     // A checkbox or the space mode changed: the preset highlight follows, and the space mode greys out its rules.

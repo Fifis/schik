@@ -5,7 +5,7 @@
 # Trunk.toml runs it from the application's root folder, where Cargo.toml and .git lie:
 #   [[hooks]]  stage = "post_build"  command = "sh"  command_arguments = ["tools/shared/stamp-build.sh"]
 # The page carries <span data-build-stamp>…</span>; its content becomes
-#   «сборка <version> · <date> · <commit>», where the commit has a «+» when the working tree has uncommitted changes,
+#   «сборка <version> · <date> <time> · <commit>», where the commit has a «+» when the working tree has uncommitted changes,
 # followed by «(отладочная)» for debug builds (`trunk serve`, `trunk build` without --release).
 set -eu
 
@@ -13,7 +13,9 @@ html="$TRUNK_STAGING_DIR/index.html"
 
 # The first `version = "…"` line of Cargo.toml is the [package] version.
 version=$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' Cargo.toml | head -n 1)
-date=$(date +%F)
+# Date and time of the build in Luxembourg (CET/CEST, whichever applies on that day), to the minute, so that several
+# builds on the same day can be told apart.
+when=$(TZ=Europe/Luxembourg date '+%F %H:%M')
 if commit=$(git rev-parse --short HEAD 2>/dev/null); then
   if ! git diff --quiet HEAD -- 2>/dev/null; then
     commit="$commit+"
@@ -22,7 +24,7 @@ else
   commit="без git"
 fi
 
-stamp="сборка $version · $date · $commit"
+stamp="сборка $version · $when · $commit"
 if [ "${TRUNK_PROFILE:-release}" != "release" ]; then
   stamp="$stamp (отладочная)"
 fi
