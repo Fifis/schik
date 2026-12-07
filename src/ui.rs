@@ -92,6 +92,50 @@ fn log(message: &str) {
     el.set_scroll_top(el.scroll_height());
 }
 
+// ── Interface messages ───────────────────────────────────────────────────────────────────────────────────────────
+
+thread_local! {
+    /// The runtime catalogue of the page's language: the `msg.*` keys of web/shared/i18n/ and web/i18n/<locale>.json,
+    /// which tools/shared/localise.py embeds as `<script type="application/json" id="messages">` (UNIFY §5.3). Read
+    /// once; a page without it (or with a malformed one) shows the keys themselves rather than failing.
+    static MESSAGES: serde_json::Map<String, serde_json::Value> = doc()
+        .get_element_by_id("messages")
+        .and_then(|element| element.text_content())
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default();
+}
+
+/// The message `key` of the page's language with each `{name}` replaced by its value, as `t()` in shared/i18n.js
+/// does. An unknown key yields the key itself. The messages here avoid plural agreement ("замен: 3"), so a plural
+/// object, should one appear, is read in its "other" form. The rule titles, class labels, and session statistics
+/// come from the engine and remain Russian.
+fn msg(key: &str, params: &[(&str, &str)]) -> String {
+    fill(lookup(key), params)
+}
+
+/// The same for insertion as HTML: the message's own text is escaped, the parameters are inserted as given, so the
+/// caller passes them already escaped (or as deliberate markup, such as a bold count).
+fn msg_html(key: &str, params: &[(&str, &str)]) -> String {
+    fill(html_escape(&lookup(key)), params)
+}
+
+fn lookup(key: &str) -> String {
+    MESSAGES.with(|messages| match messages.get(key) {
+        Some(serde_json::Value::String(text)) => text.clone(),
+        Some(serde_json::Value::Object(forms)) => {
+            forms.get("other").and_then(|form| form.as_str()).unwrap_or(key).to_owned()
+        }
+        _ => key.to_owned(),
+    })
+}
+
+fn fill(mut text: String, params: &[(&str, &str)]) -> String {
+    for (name, value) in params {
+        text = text.replace(&format!("{{{name}}}"), value);
+    }
+    text
+}
+
 // ── Reading and writing the controls ─────────────────────────────────────────────────────────────────────────────
 
 /// The checked radio button of a group, parsed as a format.
@@ -268,7 +312,7 @@ fn process_clicked() {
         let key = hash_of((&input, st.settings.to_json()));
         let text_key = hash_of(&input);
         if st.last.as_ref().is_some_and(|last| last.key == key) {
-            log("Текст и настройки не изменились: повторная обработка пропущена.");
+            log(&msg("unchanged", &[]));
             clear_stale();
             return;
         }
@@ -295,20 +339,28 @@ fn process_clicked() {
         let mut fired = outcome.counts.clone();
         fired.sort_by(|a, b| b.n.cmp(&a.n));
         let fired: Vec<String> = fired.iter().map(|c| format!("{} ×{}", c.title, c.n)).collect();
+        let (total_text, ambiguous_text) = (total.to_string(), ambiguous.to_string());
+        let milliseconds = format!("{elapsed:.1}");
+        let counts = msg_html("report", &[
+            ("total", &format!("<b>{total}</b>")),
+            ("classes", &html_escape(&by_class.join(", "))),
+            ("ambiguous", &format!("<b>{ambiguous}</b>")),
+            ("characters", &input.chars().count().to_string()),
+            ("milliseconds", &milliseconds),
+        ]);
         let report = format!(
-            "<div>Замен: <b>{total}</b> ({}). Неоднозначных мест: <b>{ambiguous}</b>. Символов: {}. Время: {elapsed:.1} мс.</div><div>{}</div><div>{}</div>",
-            by_class.join(", "),
-            input.chars().count(),
+            "<div>{counts}</div><div>{}</div><div>{}</div>",
             html_escape(&fired.join("; ")),
             html_escape(&st.stats.summary()),
         );
         by_id("report").set_inner_html(&report);
         for warning in &outcome.warnings {
-            log(&format!("Предупреждение: {warning}"));
+            log(&msg("warning", &[("text", warning.as_str())]));
         }
-        log(&format!("Обработано: {total} замен и {ambiguous} неоднозначных мест за {elapsed:.1} мс."));
+        let figures = [("total", total_text.as_str()), ("ambiguous", &ambiguous_text), ("milliseconds", &milliseconds)];
+        log(&msg("processed", &figures));
         if ambiguous > 0 {
-            log("Неоднозначные места подсвечены красным: наведите на них или щёлкните, чтобы выбрать вариант.");
+            log(&msg("ambiguous-hint", &[]));
         }
 
         st.last = Some(LastRun { marked: outcome.marked, input_format: st.settings.input_format, key, text_key });
@@ -325,7 +377,7 @@ fn mark_stale(reason: &str) {
     let classes = by_id("output").class_list();
     if has_result && !classes.contains("stale") {
         let _ = classes.add_1("stale");
-        log(&format!("{reason}: результат устарел, нажмите «Оттипографить»."));
+        log(&msg("stale-because", &[("reason", reason), ("process", &msg("process", &[]))]));
     }
 }
 
@@ -386,17 +438,24 @@ fn open_choice_menu(span: &Element) {
         // A flag has two identical variants: there is nothing to replace, only to keep (the title says what to look
         // at; a correction, if one is needed, is made in the source). Any other place offers its original and every
         // replacement (several for a homograph's stresses).
+        let (keep, replace) = (html_escape(&msg("keep", &[])), html_escape(&msg("replace-with", &[])));
         let options: Vec<(usize, &str)> = if choice.is_flag() {
-            vec![(0, "Оставить")]
+            vec![(0, keep.as_str())]
         } else {
-            std::iter::once((0, "Оставить")).chain((1..choice.variants.len()).map(|i| (i, "Заменить на"))).collect()
+            let replacements = (1..choice.variants.len()).map(|i| (i, replace.as_str()));
+            std::iter::once((0, keep.as_str())).chain(replacements).collect()
         };
         for (variant, verb) in options {
             let active = if choice.resolved && choice.chosen == variant { " active" } else { "" };
+            // The variant is Russian text, so it keeps Russian quotation marks in every interface language.
             let _ = write!(
                 html,
-                r#"<button type="button" class="{active}" data-variant="{variant}">{verb} «{}»</button>"#,
-                html_escape(&visible_spaces(&shown[variant])),
+                concat!(r#"<button type="button" class="{active}" data-variant="{variant}">"#,
+                        r#"{verb} <span lang="ru">«{text}»</span></button>"#),
+                active = active,
+                variant = variant,
+                verb = verb,
+                text = html_escape(&visible_spaces(&shown[variant])),
             );
         }
         menu.set_inner_html(&html);
@@ -428,7 +487,7 @@ fn decide(variant: usize, all: bool) {
             (false, None) => return,
         }
         if before > 0 && last.marked.pending() == 0 {
-            log("Все неоднозначные места разобраны.");
+            log(&msg("all-decided", &[]));
         }
         render_output(st);
     });
@@ -479,9 +538,9 @@ fn copy_all() {
     match (clipboard, write) {
         (Some(clipboard), Some(write)) => {
             let _ = write.call1(&clipboard, &text.into());
-            log("Результат скопирован в буфер обмена как простой текст.");
+            log(&msg("copied", &[]));
         }
-        _ => log("Буфер обмена недоступен: страница должна открываться по HTTPS или с localhost."),
+        _ => log(&msg("copy-failed", &[])),
     }
 }
 
@@ -503,7 +562,7 @@ async fn fetch_text(url: &str) -> Result<String, String> {
         return Err(format!("HTTP {} {}", response.status(), response.status_text()));
     }
     let text = JsFuture::from(response.text().map_err(describe)?).await.map_err(describe)?;
-    text.as_string().ok_or_else(|| "ответ не является текстом".to_owned())
+    text.as_string().ok_or_else(|| msg("not-text", &[]))
 }
 
 /// The «Пробный текст» button: fetch the sample for the chosen input format and put it into the input field. The
@@ -514,9 +573,9 @@ fn load_sample() {
         match fetch_text(name).await {
             Ok(text) => {
                 by_id("input").dyn_into::<HtmlTextAreaElement>().expect("#input is a textarea").set_value(&text);
-                log(&format!("Вставлен пробный текст {name} ({} символов).", text.chars().count()));
+                log(&msg("sample-file-loaded", &[("name", name), ("count", &text.chars().count().to_string())]));
             }
-            Err(error) => log(&format!("Не удалось загрузить пробный текст {name}: {error}.")),
+            Err(error) => log(&msg("sample-file-failed", &[("name", name), ("error", error.as_str())])),
         }
     });
 }
@@ -538,7 +597,7 @@ fn export_settings() {
         a.click();
     }
     let _ = web_sys::Url::revoke_object_url(&url);
-    log("Настройки сохранены в schik-settings.json.");
+    log(&msg("settings-saved", &[]));
 }
 
 /// Load the settings from a JSON file chosen in the file input.
@@ -554,9 +613,9 @@ fn import_settings(event: Event) {
                 write_settings_to_dom(&settings);
                 STATE.with_borrow_mut(|st| st.settings = settings);
                 for warning in warnings {
-                    log(&format!("Предупреждение: {warning}"));
+                    log(&msg("warning", &[("text", warning.as_str())]));
                 }
-                log(&format!("Настройки загружены из {}.", file.name()));
+                log(&msg("settings-loaded", &[("file", file.name().as_str())]));
             }
             Err(error) => log(&error),
         }
@@ -608,10 +667,10 @@ pub fn start() {
                 read_settings_from_dom(&mut st.settings);
                 st.settings.sync_auto_rules();
                 write_settings_to_dom(&st.settings);
-                let state = if st.settings.is_enabled("protect_babel_quotes") { "включена" } else { "выключена" };
-                log(&format!("Входной формат: {}; защита макросов babel {state}.", st.settings.input_format.as_str()));
+                let key = if st.settings.is_enabled("protect_babel_quotes") { "babel-on" } else { "babel-off" };
+                log(&msg(key, &[("format", st.settings.input_format.as_str())]));
             });
-            mark_stale("Входной формат изменён");
+            mark_stale(&msg("reason.input-format", &[]));
         });
     }
 
@@ -629,14 +688,14 @@ pub fn start() {
                 st.settings.to_json() != before
             });
             if rules_switched {
-                mark_stale("Выходной формат сменился и переключил правила LaTeX");
+                mark_stale(&msg("reason.output-format", &[]));
             }
         });
     }
 
     // Edits of the text and changes of any processing option only mark the output stale.
-    on(&by_id("input"), "input", |_| mark_stale("Исходный текст изменён"));
-    on(&by_id("options"), "change", |_| mark_stale("Параметры изменены"));
+    on(&by_id("input"), "input", |_| mark_stale(&msg("reason.input", &[])));
+    on(&by_id("options"), "change", |_| mark_stale(&msg("reason.options", &[])));
 
     // The LaTeX preamble only changes what is put around the body on export: the last result is re-rendered at once.
     on(&by_id("latex-preamble"), "change", |_| {
@@ -646,7 +705,7 @@ pub fn start() {
                 last.marked.preamble = st.settings.latex_preamble;
             }
             render_output(st);
-            log(&format!("Преамбула LaTeX: {}.", st.settings.latex_preamble.as_str()));
+            log(&msg("preamble", &[("preamble", st.settings.latex_preamble.as_str())]));
         });
     });
 
@@ -658,8 +717,8 @@ pub fn start() {
                 st.settings.apply_preset(&preset);
                 write_settings_to_dom(&st.settings);
             });
-            log(&format!("Выбрана предустановка «{preset}»."));
-            mark_stale("Предустановка сменилась");
+            log(&msg("preset", &[("preset", preset.as_str())]));
+            mark_stale(&msg("reason.preset", &[]));
         });
     }
     // A checkbox or the space mode changed: the preset highlight follows, and the space mode greys out its rules.
@@ -686,5 +745,5 @@ pub fn start() {
     on(&by_id("export-json"), "click", |_| export_settings());
     on(&by_id("import-json"), "change", import_settings);
 
-    log(&format!("ШиК готов к работе: {} правил, {} предустановок.", RULES.len(), PRESETS.len()));
+    log(&msg("ready", &[("rules", &RULES.len().to_string()), ("presets", &PRESETS.len().to_string())]));
 }

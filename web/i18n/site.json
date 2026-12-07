@@ -1,0 +1,6 @@
+{
+"slug": "schik",
+"base": "https://kostyrka.lu/tools/schik/",
+"locales": ["ru", "uk", "en", "fr"],
+"default": "ru"
+}

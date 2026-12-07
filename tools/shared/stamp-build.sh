@@ -1,12 +1,14 @@
 #!/bin/sh
-# Trunk post-build hook: writes the build stamp into the footer of the staged index.html.
+# Trunk post-build hook: writes the build stamp into the footer of the staged index.html, then generates the language
+# pages and the neutral entry from it with localise.py.
 # Synchronised from reconciler/shared/ by sync-shared.sh: edit it there, not in an application's tools/shared/.
 #
 # Trunk.toml runs it from the application's root folder, where Cargo.toml and .git lie:
 #   [[hooks]]  stage = "post_build"  command = "sh"  command_arguments = ["tools/shared/stamp-build.sh"]
 # The page carries <span data-build-stamp>…</span>; its content becomes
-#   «сборка <version> · <date> <time> · <commit>», where the commit has a «+» when the working tree has uncommitted changes,
-# followed by «(отладочная)» for debug builds (`trunk serve`, `trunk build` without --release).
+#   «{{footer.build}} <version> · <date> <time> · <commit>», where the commit has a «+» when the working tree has
+# uncommitted changes, followed by «{{footer.debug}}» for debug builds (`trunk serve`, `trunk build` without --release).
+# The two placeholders are then filled in each page's language by localise.py.
 set -eu
 
 html="$TRUNK_STAGING_DIR/index.html"
@@ -21,13 +23,16 @@ if commit=$(git rev-parse --short HEAD 2>/dev/null); then
     commit="$commit+"
   fi
 else
-  commit="без git"
+  commit="—"
 fi
 
-stamp="сборка $version · $when · $commit"
+stamp="{{footer.build}} $version · $when · $commit"
 if [ "${TRUNK_PROFILE:-release}" != "release" ]; then
-  stamp="$stamp (отладочная)"
+  stamp="$stamp {{footer.debug}}"
 fi
 
 # Replace only the contents of the marked span; the rest of the page is left exactly as Trunk wrote it.
 sed -i "s|<span data-build-stamp>[^<]*</span>|<span data-build-stamp>$stamp</span>|" "$html"
+
+# The language pages are generated here, rather than by a second hook, so that they always follow the stamp.
+python3 tools/shared/localise.py

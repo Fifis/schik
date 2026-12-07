@@ -1,116 +1,132 @@
 <!DOCTYPE html>
-<html lang="ru">
+<html lang="{{@locale}}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>ШиК — типограф</title>
-  <!-- Trunk directives: compile the Rust binary to WebAssembly (shrunk by wasm-opt in release builds),
+  <title>{{title}}</title>
+  <meta name="description" content="{{description}}">
+  {{@head}}
+  <!-- This is the template of the language pages: after the build, tools/shared/localise.py (run by the build-stamp
+       hook) writes schik-<locale>.html from it, filling each placeholder from web/shared/i18n/ and web/i18n/, and
+       turns index.html into the neutral entry. See reconciler/UNIFY.md §5.2–5.3.
+       Trunk directives: compile the Rust binary to WebAssembly (shrunk by wasm-opt in release builds),
        bundle the shared theme of the triad and the application stylesheet, and copy the shared Apache settings for
-       OVH next to index.html, together with the sample texts that the «Пробный текст» button fetches (they are not
-       compiled into the WebAssembly module).
+       OVH next to index.html, together with the sample texts that the sample button fetches (they are not
+       compiled into the WebAssembly module) and the shared script of the language links.
        The page lives in web/, one level below Cargo.toml, so the crate is named explicitly by `href`. -->
   <link data-trunk rel="rust" href="../Cargo.toml" data-bin="schik-wasm" data-wasm-opt="z">
   <link data-trunk rel="css" href="shared/triad.css">
   <link data-trunk rel="css" href="app.css">
   <link data-trunk rel="copy-file" href="shared/.htaccess">
+  <link data-trunk rel="copy-file" href="shared/i18n.js" data-target-path="shared">
   <link data-trunk rel="copy-file" href="static/test.txt">
   <link data-trunk rel="copy-file" href="static/test.tex">
   <link data-trunk rel="copy-file" href="static/test.html">
+  <!-- The language links (shared with the other tools of the triad): they remember the choice and carry the input
+       text to the page of the other language. Everything else is done by the WebAssembly module. -->
+  <script type="module">
+    import { connectLocaleLinks } from './shared/i18n.js';
+    connectLocaleLinks(document.getElementById('input'));
+  </script>
+  {{@messages}}
+  {{@analytics}}
 </head>
 <body>
   <header class="app-header">
-    <h1>ШиК <small>типограф для русских текстов · всё обрабатывается в вашем браузере</small></h1>
+    <h1>{{app.name}} <small>{{tagline}} · {{tagline.browser}}</small></h1>
+    {{@locales}}
   </header>
 
   <!-- The skeleton shared by the triad (shared/triad.css): two panes, Process, summary, options, journal. Icons are
-       drawn inline: two overlapping rectangles for copying, a triangle for running. -->
+       drawn inline: two overlapping rectangles for copying, a triangle for running. The panes hold Russian text, and
+       the rule list and presets built by the module stay Russian, whatever the interface language. -->
   <main class="workspace">
     <section class="pane pane-input">
       <!-- The button is outside the label, so that a click on it does not also focus the text field. -->
-      <div class="pane-header"><label for="input">Исходный текст</label>
-        <button type="button" id="sample" title="Вставить пробный текст в выбранном входном формате">Пробный текст</button></div>
-      <textarea id="input" class="pane-text" spellcheck="false"
-                placeholder="Вставьте текст и нажмите «Оттипографить» (Ctrl+Enter)"></textarea>
+      <div class="pane-header"><label for="input">{{pane.input}}</label>
+        <button type="button" id="sample" title="{{sample.title.format}}">{{sample}}</button></div>
+      <textarea id="input" class="pane-text" lang="ru" spellcheck="false"
+                placeholder="{{input.placeholder}}"></textarea>
       <fieldset class="formats">
-        <legend>Входной формат:</legend>
-        <label><input type="radio" name="input-format" value="plain" checked> простой текст</label>
-        <label class="planned" title="Планируется"><input type="radio" name="input-format" value="markdown" disabled> Markdown</label>
+        <legend>{{formats.input}}</legend>
+        <label><input type="radio" name="input-format" value="plain" checked> {{format.plain}}</label>
+        <label class="planned" title="{{planned}}"><input type="radio" name="input-format" value="markdown" disabled> Markdown</label>
         <label><input type="radio" name="input-format" value="latex"> LaTeX</label>
         <label><input type="radio" name="input-format" value="html"> HTML</label>
       </fieldset>
     </section>
     <section class="pane pane-output">
-      <div class="pane-header"><span>Результат</span>
-        <button type="button" id="copy" class="with-icon" title="Скопировать весь результат как простой текст"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="5.75" y="5.75" width="8.5" height="8.5" rx="1.5"/><path d="M10.25 4V2.75a1 1 0 0 0-1-1h-6.5a1 1 0 0 0-1 1v6.5a1 1 0 0 0 1 1H4"/></svg> Копировать</button></div>
-      <div id="output" class="pane-text output" tabindex="0" aria-live="polite"></div>
+      <div class="pane-header"><span>{{pane.output}}</span>
+        <button type="button" id="copy" class="with-icon" title="{{copy.title}}"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="5.75" y="5.75" width="8.5" height="8.5" rx="1.5"/><path d="M10.25 4V2.75a1 1 0 0 0-1-1h-6.5a1 1 0 0 0-1 1v6.5a1 1 0 0 0 1 1H4"/></svg> {{copy}}</button></div>
+      <div id="output" class="pane-text output" lang="ru" tabindex="0" aria-live="polite"></div>
       <fieldset class="formats">
-        <legend>Выходной формат:</legend>
-        <label><input type="radio" name="output-format" value="plain" checked> простой текст</label>
-        <label class="planned" title="Планируется"><input type="radio" name="output-format" value="markdown" disabled> Markdown</label>
+        <legend>{{formats.output}}</legend>
+        <label><input type="radio" name="output-format" value="plain" checked> {{format.plain}}</label>
+        <label class="planned" title="{{planned}}"><input type="radio" name="output-format" value="markdown" disabled> Markdown</label>
         <label><input type="radio" name="output-format" value="latex"> LaTeX</label>
         <label><input type="radio" name="output-format" value="html"> HTML</label>
         <!-- What to do with the preamble of a LaTeX document; applies to LaTeX output only. -->
-        <label class="preamble">преамбула LaTeX:
+        <label class="preamble">{{preamble.label}}
           <select id="latex-preamble">
-            <option value="keep">сохранить</option>
-            <option value="add">добавить (полную)</option>
-            <option value="minimal">заменить минимальной</option>
-            <option value="remove">удалить</option>
+            <option value="keep">{{preamble.keep}}</option>
+            <option value="add">{{preamble.add}}</option>
+            <option value="minimal">{{preamble.minimal}}</option>
+            <option value="remove">{{preamble.remove}}</option>
           </select>
         </label>
       </fieldset>
     </section>
 
     <div class="actions">
-      <button type="button" id="run" class="process" title="Ctrl+Enter в поле исходного текста"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5v11l9.5-5.5z" fill="currentColor"/></svg> Оттипографить</button>
+      <button type="button" id="run" class="process" title="{{process.title}}"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5v11l9.5-5.5z" fill="currentColor"/></svg> {{msg.process}}</button>
     </div>
 
     <!-- Summary of the last run: replacements by class, the rules that fired, the session count; then the colour key
          and, when the text has ambiguous places, their count and the buttons that settle them all. -->
-    <section class="summary" aria-label="Сводка">
-      <div id="report" aria-live="polite">Сводка появится после обработки.</div>
+    <section class="summary" aria-label="{{summary.label}}">
+      <div id="report" aria-live="polite">{{msg.placeholder}}</div>
       <p class="legend">
-        Подсветка:
-        <span class="chg c-space">пробелы и неразрывность</span>
-        <span class="chg c-dash">тире и дефисы</span>
-        <span class="chg c-punct">кавычки и знаки препинания</span>
-        <span class="chg c-word">буквы и слова</span>
-        <span class="chg c-other">прочее</span>
-        <span class="amb-pending">неоднозначно</span>
+        {{legend.label}}
+        <span class="chg c-space">{{legend.space}}</span>
+        <span class="chg c-dash">{{legend.dash}}</span>
+        <span class="chg c-punct">{{legend.punct}}</span>
+        <span class="chg c-word">{{legend.word}}</span>
+        <span class="chg c-other">{{legend.other}}</span>
+        <span class="amb-pending">{{legend.ambiguous}}</span>
       </p>
       <p id="amb-tools" class="amb-tools" hidden>
-        Не разобрано: <b id="amb-count">0</b>
-        <button type="button" id="amb-accept-all">Заменить все</button>
-        <button type="button" id="amb-reject-all">Оставить все</button>
+        {{ambiguous.pending}} <b id="amb-count">0</b>
+        <button type="button" id="amb-accept-all">{{ambiguous.accept-all}}</button>
+        <button type="button" id="amb-reject-all">{{ambiguous.reject-all}}</button>
       </p>
     </section>
 
     <!-- Every option stays in view: presets and the remaining choices on the left, the grouped rules on the right. -->
     <section id="options" class="options" aria-labelledby="options-heading">
-      <h2 id="options-heading">Параметры</h2>
+      <h2 id="options-heading">{{options}}</h2>
       <div class="settings-grid">
         <div class="settings-left">
-          <h3>Предустановки</h3>
+          <h3>{{presets.heading}}</h3>
           <div id="presets" class="presets"></div>
-          <h3>Неоднозначные замены</h3>
-          <label class="block"><input type="radio" name="ambiguity" value="mark" checked> только отмечать</label>
-          <label class="block"><input type="radio" name="ambiguity" value="apply"> применять и отмечать</label>
-          <h3>LaTeX: не трогать окружения</h3>
+          <h3>{{ambiguity.heading}}</h3>
+          <label class="block"><input type="radio" name="ambiguity" value="mark" checked> {{ambiguity.mark}}</label>
+          <label class="block"><input type="radio" name="ambiguity" value="apply"> {{ambiguity.apply}}</label>
+          <h3>{{latex-envs.heading}}</h3>
           <!-- Names separated by commas; the content of these environments is protected from every rule. -->
           <input type="text" id="latex-envs" class="block" placeholder="tabular, array, longtable" spellcheck="false">
-          <h3>Файл настроек</h3>
-          <button type="button" id="export-json">Сохранить JSON</button>
-          <label class="file-button">Загрузить JSON
+          <h3>{{settings-file.heading}}</h3>
+          <button type="button" id="export-json">{{settings.export}}</button>
+          <label class="file-button">{{settings.import}}
             <input type="file" id="import-json" accept=".json,application/json">
           </label>
         </div>
-        <div id="rules" class="rules"></div>
+        <div id="rules" class="rules" lang="ru"></div>
       </div>
     </section>
 
     <section class="console" aria-labelledby="log-heading">
-      <h2 id="log-heading">Журнал</h2>
-      <pre id="log">Загрузка модуля WebAssembly…
+      <h2 id="log-heading">{{console}}</h2>
+      <pre id="log">{{console.loading}}
 </pre>
     </section>
   </main>
@@ -118,13 +134,14 @@
   <!-- The menu of an ambiguous place, filled and positioned by the WebAssembly module. -->
   <div id="choice-menu" class="choice-menu" role="menu" hidden></div>
 
-  <noscript>Для работы типографа нужны JavaScript и WebAssembly.</noscript>
-  <!-- Product, copyright, licence, and the build stamp that tools/shared/stamp-build.sh writes after each Trunk build. -->
+  <noscript>{{noscript}}</noscript>
+  <!-- Product, copyright, licence, and the build stamp that tools/shared/stamp-build.sh writes after each Trunk build.
+       The product's two names stay in their own languages on every page. -->
   <footer class="app-footer">
-    <span lang="en-GB">Typographer ‘SchiK’</span> (типограф «ШиК») ·
-    © 2013–2026 Андрей Викторович Костырка, Анатолий Евгеньевич Ширыкалов · Распространяется на условиях лицензии
+    <span lang="en-GB">Typographer ‘SchiK’</span> <span lang="ru">(типограф «ШиК»)</span> ·
+    © 2013–2026 {{footer.author}}, {{footer.coauthor}} · {{footer.licence}}
     <a href="https://interoperable-europe.ec.europa.eu/collection/eupl" rel="license">EUPL-1.2</a> ·
-    <span data-build-stamp>сборка для разработки</span>
+    <span data-build-stamp>{{footer.build}}</span>
   </footer>
 </body>
 </html>

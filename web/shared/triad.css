@@ -6,7 +6,8 @@
    borders and focus rings exceed 3 : 1, and --accent-text exceeds 4.5 : 1. Every application sizes its input and
    output text fields with --pane-height.
 
-   The page skeleton below is the same in all three pages, from top to bottom: the title (.app-header); the two panes
+   The page skeleton below is the same in all three pages, from top to bottom: the title and the language links
+   (.app-header, .locales); the two panes
    (.pane-input, .pane-output), each with a header line (.pane-header) and a row of format radios (.formats) under its
    text field (.pane-text); the Process button in the application's accent (.process), with Ёпрст's decision
    buttons beneath it; the summary of the last run (.summary); the always-visible options (.options); the journal
@@ -97,8 +98,19 @@ fieldset { border: 1px solid var(--line); border-radius: var(--radius); }
 
 /* ── Page skeleton ─────────────────────────────────────────────────────────────────────────────────────────────── */
 
+/* The title, and the language links on the right (wrapping beneath it on narrow screens). */
+.app-header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 1.5rem; }
 .app-header h1 { margin: 0.6rem 0; font-size: 1.6rem; font-weight: 650; }
 .app-header small { color: var(--muted); font-size: 0.9rem; font-weight: normal; }
+
+/* Language links written by tools/shared/localise.py: a flag and the language's own name; the current page's link
+   is not underlined. The flags are decoration, framed so that white stripes stay visible on the dark ground. */
+.locales { display: flex; flex-wrap: wrap; gap: 0.2rem 0.9rem; font-size: 0.9rem; }
+.locales a, .entry-language a { display: inline-flex; align-items: center; gap: 0.4em; }
+.locales a[aria-current="page"] { color: var(--fg); text-decoration: none; }
+.flag { flex: none; width: 1.5em; height: 1em; box-shadow: 0 0 0 1px var(--line); }
+/* The neutral entry at the bare address: one paragraph and one link per language. */
+.entry-language { max-width: 48rem; margin: 1.2rem 0; }
 
 .workspace {
   display: grid;

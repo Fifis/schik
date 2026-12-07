@@ -1,21 +1,28 @@
 //! The page built by Trunk: shared files of the triad, copied assets, and the closing line with copyright, licence, and
 //! build stamp. The same checks exist in the three applications (reflower, Schik, Ёпрст); only the footer text and the
 //! list of copied files differ. They read the source files, so they run natively without a browser or a build.
+//!
+//! web/index.html is a template whose text comes from the language catalogues (web/shared/i18n/, web/i18n/); the
+//! build's tools/shared/localise.py writes one page per locale from it. The checks below read the template as the
+//! Russian page renders it, and check that the four catalogues agree.
 
-use std::{fs, path::Path};
+use std::{collections::BTreeMap, fs, path::Path};
 
-/// The footer as a reader sees it before the build hook runs: tags removed and white space collapsed.
+/// The footer of the Russian page before the build hook runs: tags removed and white space collapsed.
 const FOOTER: &str = concat!(
     "Typographer ‘SchiK’ (типограф «ШиК») · © 2013–2026 Андрей Викторович Костырка, Анатолий Евгеньевич Ширыкалов · ",
-    "Распространяется на условиях лицензии EUPL-1.2 · сборка для разработки",
+    "Распространяется на условиях лицензии EUPL-1.2 · сборка",
 );
+
+/// Interface locales as web/i18n/site.json lists them; the checks read the Russian page, the first.
+const LOCALES: &[&str] = &["ru", "uk", "en", "fr"];
 
 /// The licence link: the official EUPL collection of the European Commission.
 const EUPL_LINK: &str =
     r#"<a href="https://interoperable-europe.ec.europa.eu/collection/eupl" rel="license">EUPL-1.2</a>"#;
 
 /// Files that the page fetches or imports at run time and that Trunk must therefore copy into dist/.
-const COPIED: &[&str] = &["static/test.txt", "static/test.tex", "static/test.html"];
+const COPIED: &[&str] = &["shared/i18n.js", "static/test.txt", "static/test.tex", "static/test.html"];
 
 /// The label of the Process button, after its play icon.
 const PROCESS_LABEL: &str = "Оттипографить";
@@ -23,6 +30,98 @@ const PROCESS_LABEL: &str = "Оттипографить";
 fn read(relative: &str) -> String {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     fs::read_to_string(root.join(relative)).unwrap_or_else(|error| panic!("{relative}: {error}"))
+}
+
+/// The shared and the application catalogue of one locale, merged. Every key stands on a line of its own with its
+/// value, so the files are read line by line; a plural object is kept as its JSON text.
+fn catalogue(locale: &str) -> BTreeMap<String, String> {
+    let mut entries = BTreeMap::new();
+    for path in [format!("web/shared/i18n/{locale}.json"), format!("web/i18n/{locale}.json")] {
+        for line in read(&path).lines() {
+            let Some(rest) = line.strip_prefix('"') else { continue };
+            let (key, value) = rest.split_once("\": ").unwrap_or_else(|| panic!("{path}: malformed line {line}"));
+            let repeated = entries.insert(key.to_string(), json_string(value.trim_end_matches(','))).is_some();
+            assert!(!repeated, "{path}: {key} is defined twice");
+        }
+    }
+    entries
+}
+
+/// The text of a JSON string literal, for the escapes the catalogues use: \" \\ \/ \n and \uXXXX.
+fn json_string(literal: &str) -> String {
+    let Some(inner) = literal.strip_prefix('"').and_then(|text| text.strip_suffix('"')) else {
+        return literal.to_string();
+    };
+    let mut text = String::new();
+    let mut characters = inner.chars();
+    while let Some(character) = characters.next() {
+        if character != '\\' {
+            text.push(character);
+            continue;
+        }
+        match characters.next() {
+            Some('n') => text.push('\n'),
+            Some('u') => {
+                let code: String = characters.by_ref().take(4).collect();
+                let value = u32::from_str_radix(&code, 16).expect("a \\u escape needs four hex digits");
+                text.push(char::from_u32(value).expect("a \\u escape outside the scalar values"));
+            }
+            Some(other) => text.push(other),
+            None => panic!("a string ends with a backslash: {literal}"),
+        }
+    }
+    text
+}
+
+/// The template as the Russian page renders it, as localise.py does: every {{key}} replaced by the escaped string;
+/// the generated slots {{@…}} (head elements, language links, messages, analytics) left empty.
+fn page() -> String {
+    let template = read("web/index.html");
+    let strings = catalogue(LOCALES[0]);
+    let mut page = String::new();
+    let mut rest = template.as_str();
+    while let Some(start) = rest.find("{{") {
+        let end = start + rest[start..].find("}}").expect("unclosed placeholder");
+        page.push_str(&rest[..start]);
+        let key = &rest[start + 2..end];
+        if !key.starts_with('@') {
+            let value = strings.get(key).unwrap_or_else(|| panic!("{{{{{key}}}}} has no Russian string"));
+            for character in value.chars() {
+                match character {
+                    '&' => page.push_str("&amp;"),
+                    '<' => page.push_str("&lt;"),
+                    '>' => page.push_str("&gt;"),
+                    '"' => page.push_str("&quot;"),
+                    '\'' => page.push_str("&#x27;"),
+                    _ => page.push(character),
+                }
+            }
+        }
+        rest = &rest[end + 2..];
+    }
+    page.push_str(rest);
+    page
+}
+
+#[test]
+fn the_four_catalogues_agree_and_the_template_has_every_generated_slot() {
+    let site = read("web/i18n/site.json");
+    for locale in LOCALES {
+        assert!(site.contains(&format!("\"{locale}\"")), "site.json lacks {locale}");
+    }
+    let default_keys: Vec<String> = catalogue(LOCALES[0]).into_keys().collect();
+    for locale in &LOCALES[1..] {
+        let keys: Vec<String> = catalogue(locale).into_keys().collect();
+        assert_eq!(keys, default_keys, "the {locale} catalogue has other keys than the Russian one");
+    }
+    let template = read("web/index.html");
+    for slot in ["{{@locale}}", "{{@head}}", "{{@locales}}", "{{@messages}}", "{{@analytics}}"] {
+        assert_eq!(template.matches(slot).count(), 1, "the template must have {slot} once");
+    }
+    // Rendering fails on a key that no catalogue defines; afterwards no placeholder may remain.
+    assert!(!page().contains("{{"), "a malformed placeholder remains");
+    let stamp = read("tools/shared/stamp-build.sh");
+    assert!(stamp.contains("python3 tools/shared/localise.py"), "the build hook does not generate the pages");
 }
 
 /// Text content of the first element `<tag …>…</tag>`: markup removed, runs of white space reduced to one space.
@@ -59,7 +158,8 @@ fn trunk_builds_the_page_with_pinned_tools_and_the_build_stamp() {
 #[test]
 fn shared_files_are_present_and_used_in_order() {
     let shared_files = [
-        "web/shared/triad.css", "web/shared/.htaccess", "tools/shared/stamp-build.sh", "tools/shared/deploy-common.sh",
+        "web/shared/triad.css", "web/shared/.htaccess", "web/shared/i18n/ru.json", "tools/shared/stamp-build.sh",
+        "tools/shared/localise.py", "tools/shared/deploy-common.sh",
     ];
     for shared in shared_files {
         assert!(!read(shared).trim().is_empty(), "{shared} is empty");
@@ -85,11 +185,13 @@ fn every_runtime_file_is_copied_by_trunk() {
 
 #[test]
 fn footer_states_copyright_licence_and_build() {
-    let page = read("web/index.html");
+    let page = page();
     assert_eq!(visible_text(&page, "footer"), FOOTER);
     assert!(page.contains(EUPL_LINK), "the licence name is not linked to the EUPL site");
-    // The build hook replaces the contents of exactly this element.
-    assert!(page.contains("<span data-build-stamp>сборка для разработки</span>"), "no build-stamp placeholder");
+    // The build hook replaces the contents of exactly this element, keeping the label's placeholder.
+    let template = read("web/index.html");
+    assert!(template.contains("<span data-build-stamp>{{footer.build}}</span>"), "no build-stamp placeholder");
+    assert!(read("tools/shared/stamp-build.sh").contains(r#"stamp="{{footer.build}} $version"#));
 }
 
 #[test]
@@ -100,7 +202,7 @@ fn text_fields_are_half_the_window_high_and_the_summary_is_set_close() {
     assert!(theme.contains("--pane-height: 50dvh;"), "the shared pane height is not 50dvh");
     let pane_rule = &theme[theme.find("\n.pane-text {").expect("no .pane-text rule")..];
     assert!(pane_rule[..pane_rule.find('}').unwrap()].contains("height: var(--pane-height);"), ".pane-text unsized");
-    let page = read("web/index.html");
+    let page = page();
     assert_eq!(page.matches(r#"class="pane-text"#).count(), 2, "the input and output must both be .pane-text");
     let own = read("web/app.css");
     for stale in ["45vh", "75vh", "50vh", "--pane-height"] {
@@ -123,7 +225,7 @@ fn slice<'a>(html: &'a str, marker: &str, end: &str) -> &'a str {
 
 #[test]
 fn page_follows_the_shared_skeleton() {
-    let page = read("web/index.html");
+    let page = page();
 
     // The blocks stand in the order of the triad's skeleton, from the title down to the closing line.
     let blocks = [

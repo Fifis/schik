@@ -22,3 +22,28 @@ AddDefaultCharset utf-8
     Header set Cache-Control "public, max-age=31536000, immutable"
   </FilesMatch>
 </IfModule>
+
+# Language redirect of the bare address /tools/<app>/ only (reconciler/UNIFY.md §5.2). The explicit choice kept in the
+# cookie lang (set by shared/i18n.js) wins; otherwise the first tag of Accept-Language, if it is one of the four
+# locales; otherwise no redirect, and the neutral index.html is served with 200 (crawlers send no Accept-Language).
+# The language pages <app>-<locale>.html never redirect. ^$ is the folder itself, relative to this .htaccess.
+#   First condition: %1 is the locale.
+#   Second condition: tests "<locale>|<request path>"; %1 the locale again, %2 the path above the application folder
+#   (/tools/), %3 the folder's name, which is also the prefix of the page names. The target is absolute, so no
+#   RewriteBase is needed, and 302 because it depends on the visitor.
+<IfModule mod_rewrite.c>
+  RewriteEngine On
+  RewriteCond %{HTTP_COOKIE} (?:^|;\s*)lang=(ru|uk|en|fr)(?:;|$)
+  RewriteCond %1|%{REQUEST_URI} ^(ru|uk|en|fr)\|(.*/)([^/]+)/$
+  RewriteRule ^$ %2%3/%3-%1.html [R=302,L]
+  # Case-sensitive on purpose: browsers send lower-case primary tags, and the page names are lower-case.
+  RewriteCond %{HTTP:Accept-Language} ^(ru|uk|en|fr)(?:[-;,\s]|$)
+  RewriteCond %1|%{REQUEST_URI} ^(ru|uk|en|fr)\|(.*/)([^/]+)/$
+  RewriteRule ^$ %2%3/%3-%1.html [R=302,L]
+</IfModule>
+# The bare address answers differently by language, so caches must key on both inputs; "always" covers the 302.
+<IfModule mod_headers.c>
+  <If "%{REQUEST_URI} =~ m#/(index\.html)?$#">
+    Header always merge Vary "Accept-Language, Cookie"
+  </If>
+</IfModule>
