@@ -25,8 +25,9 @@ AddDefaultCharset utf-8
 
 # Language redirect of the bare address /tools/<app>/ only (reconciler/UNIFY.md §5.2). The explicit choice kept in the
 # cookie lang (set by shared/i18n.js) wins, and lang=int, the International page, stops at the bare address; otherwise
-# the first tag of Accept-Language, if it is one of the four locales; otherwise no redirect, and the International
-# index.html is served with 200 (crawlers send no Accept-Language).
+# the first of the four locales found in Accept-Language, read in the order the browser lists the languages (browsers
+# list them by preference, so «de-DE,de;q=0.9,en;q=0.8» goes to English); otherwise no redirect, and the
+# International index.html is served with 200 (crawlers send no Accept-Language).
 # The language pages <app>-<locale>.html never redirect. ^$ is the folder itself, relative to this .htaccess.
 #   First condition: %1 is the locale.
 #   Second condition: tests "<locale>|<request path>"; %1 the locale again, %2 the path above the application folder
@@ -39,8 +40,11 @@ AddDefaultCharset utf-8
   RewriteRule ^$ %2%3/%3-%1.html [R=302,L]
   RewriteCond %{HTTP_COOKIE} (?:^|;\s*)lang=int(?:;|$)
   RewriteRule ^$ - [L]
-  # Case-sensitive on purpose: browsers send lower-case primary tags, and the page names are lower-case.
-  RewriteCond %{HTTP:Accept-Language} ^(ru|uk|en|fr)(?:[-;,\s]|$)
+  # The leftmost list item whose primary tag is a locale: (?:^|,)\s* starts an item; (ru|uk|en|fr) is the tag, %1;
+  # (?:-[^,;\s]*)? its region or script («en-GB»), and then the end of the item, so that «rue» is not «ru». The
+  # negative look-ahead skips an item refused with q=0 («en;q=0», «en;q=0.000»), which RFC 9110 defines as «not
+  # acceptable». Case-sensitive on purpose: browsers send lower-case primary tags, and the page names are lower-case.
+  RewriteCond %{HTTP:Accept-Language} (?:^|,)\s*(ru|uk|en|fr)(?:-[^,;\s]*)?(?!\s*;\s*q\s*=\s*0(?:\.0{0,3})?\s*(?:,|$))(?:[;,\s]|$)
   RewriteCond %1|%{REQUEST_URI} ^(ru|uk|en|fr)\|(.*/)([^/]+)/$
   RewriteRule ^$ %2%3/%3-%1.html [R=302,L]
 </IfModule>

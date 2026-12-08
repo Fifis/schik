@@ -10,7 +10,7 @@
 
 use crate::{
     formats::{Format, Preamble},
-    rules::{AUTO_RULES, Auto, DEFAULT_PRESET, PRESETS, RULES},
+    rules::{AMERICAN_RULES, AUTO_RULES, Auto, BRITISH_RULES, DEFAULT_PRESET, NOT_IN_LATEX_OUTPUT, PRESETS, RULES},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -86,6 +86,46 @@ impl SpaceMode {
     }
 }
 
+/// The variety of English whose conventions the English rules follow: the two radio buttons above the presets on
+/// the English page. British: a spaced en dash («word – word», LaTeX `word~-- word`) and logical punctuation at a
+/// closing quotation mark (offered, since only the author knows what belongs to the quotation); American: a closed em
+/// dash («word—word», LaTeX `word---word`) and full stops and commas always inside the quotation marks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EnglishVariety {
+    #[default]
+    British,
+    American,
+}
+
+impl EnglishVariety {
+    /// The key used in the JSON and in the radio buttons' `value`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::British => "british",
+            Self::American => "american",
+        }
+    }
+
+    /// Parse a key; unknown keys give `None`.
+    pub fn parse(key: &str) -> Option<Self> {
+        [Self::British, Self::American].into_iter().find(|v| v.as_str() == key)
+    }
+
+    /// Whether this variety switches a rule off entirely: the rules written for the other variety (see
+    /// `rules::BRITISH_RULES` and `rules::AMERICAN_RULES`). The page greys them out, keeping their ticks.
+    pub fn disables(self, rule: &crate::rules::Rule) -> bool {
+        match self {
+            Self::British => AMERICAN_RULES.contains(&rule.id),
+            Self::American => BRITISH_RULES.contains(&rule.id),
+        }
+    }
+}
+
+/// The locale assumed when none is set (the command-line filter, the tests): Russian, the language whose texts the
+/// golden fixtures and the filter's users have. Without it the rules of every language would run on one text.
+pub const DEFAULT_LOCALE: &str = "ru";
+
 /// Everything the user can set on the page.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Settings {
@@ -109,11 +149,15 @@ pub struct Settings {
     /// spaces, e.g. «tabular, array, longtable» (see `rules::latex_environments_step`).
     #[serde(default)]
     pub latex_protected_envs: String,
+    /// British or American conventions for the English rules (see `EnglishVariety`).
+    #[serde(default)]
+    pub english_variety: EnglishVariety,
     #[serde(default)]
     pub rules: Vec<RuleSetting>,
     /// The interface locale of the page («ru», «uk», «en», «fr», or «int»): rules that do not serve it (see
     /// `rules::Scope`) are neither shown nor run, whatever a preset or a settings file ticks. `None`, as in the
-    /// command-line filter and the tests, restricts nothing. The page sets it; it is not saved with the settings.
+    /// command-line filter (unless `--lang` is given) and the tests, stands for `DEFAULT_LOCALE`. The page sets it;
+    /// it is not saved with the settings.
     #[serde(skip)]
     pub locale: Option<String>,
 }
@@ -138,6 +182,7 @@ impl Default for Settings {
             latex_preamble: Preamble::Keep,
             space_mode: SpaceMode::Clean,
             latex_protected_envs: String::new(),
+            english_variety: EnglishVariety::British,
             rules,
             locale: None,
         };
@@ -176,12 +221,20 @@ impl Settings {
     }
 
     /// Whether the other settings switch a rule off whatever its checkbox says (the page greys it out, keeping the
-    /// tick): the space mode (see `SpaceMode::disables`), an input other than LaTeX for the checks of LaTeX syntax,
-    /// and a page locale the rule does not serve (such a rule has no checkbox at all).
+    /// tick): the space mode (see `SpaceMode::disables`), the variety of English (see `EnglishVariety::disables`), an
+    /// input other than LaTeX for the checks of LaTeX syntax, LaTeX output for the rules that have nothing to do there
+    /// (`rules::NOT_IN_LATEX_OUTPUT`), and a locale the rule does not serve (such a rule has no checkbox at all).
     pub fn suppresses(&self, rule: &crate::rules::Rule) -> bool {
         self.space_mode.disables(rule)
+            || self.english_variety.disables(rule)
             || (rule.group == crate::rules::G_LATEX_SYNTAX && self.input_format != Format::Latex)
-            || self.locale.as_deref().is_some_and(|locale| !rule.scope.serves(locale))
+            || (self.output_format == Format::Latex && NOT_IN_LATEX_OUTPUT.contains(&rule.id))
+            || !self.serves(rule)
+    }
+
+    /// Whether the rule serves the page's locale, or `DEFAULT_LOCALE` when none is set.
+    pub fn serves(&self, rule: &crate::rules::Rule) -> bool {
+        rule.scope.serves(self.locale.as_deref().unwrap_or(DEFAULT_LOCALE))
     }
 
     /// Set the automatic rules from the formats:
@@ -237,6 +290,7 @@ impl Settings {
         merged.aggressive = imported.aggressive;
         merged.latex_preamble = imported.latex_preamble;
         merged.latex_protected_envs = imported.latex_protected_envs;
+        merged.english_variety = imported.english_variety;
         merged.sync_auto_rules();
 
         // Without rules the file is just a preset choice (which brings its own space mode).
@@ -298,7 +352,7 @@ mod tests {
     use super::*;
 
     /// A page runs only the rules serving its locale, whatever the preset ticks; the settings file does not keep the
-    /// locale, and without one (the command-line filter) nothing is restricted.
+    /// locale, and without one (the command-line filter, the tests) the Russian rules run.
     #[test]
     fn the_page_locale_suppresses_the_rules_of_other_languages() {
         // (rule, scope, pages that run it): Russian lexis, a Cyrillic convention, and an international rule.
@@ -306,6 +360,8 @@ mod tests {
             ("nbsp_prepositions", crate::rules::Scope::Russian, &["ru"][..]),
             ("space_after_punct", crate::rules::Scope::Cyrillic, &["ru", "uk"][..]),
             ("minus_sign", crate::rules::Scope::International, &["ru", "uk", "en", "fr", "int"][..]),
+            ("sentence_spacing", crate::rules::Scope::English, &["en"][..]),
+            ("nested_quotes_space", crate::rules::Scope::Latin, &["en", "fr"][..]),
         ];
         let mut s = Settings::default();
         s.apply_preset("paranoia");
@@ -313,7 +369,7 @@ mod tests {
             let rule = crate::rules::rule_by_id(id).unwrap();
             assert_eq!(rule.scope, scope, "{id}");
             s.locale = None;
-            assert!(s.is_active(rule), "{id} without a locale");
+            assert_eq!(s.is_active(rule), pages.contains(&DEFAULT_LOCALE), "{id} without a locale");
             for locale in ["ru", "uk", "en", "fr", "int"] {
                 s.locale = Some(locale.to_owned());
                 assert_eq!(s.is_active(rule), pages.contains(&locale), "{id} on the {locale} page");
@@ -364,11 +420,17 @@ mod tests {
         s.space_mode = SpaceMode::KeepAll;
         assert!(s.is_enabled("merge_spaces") && !s.is_active(rule("merge_spaces")));
         assert_eq!(s.matching_preset(), None, "the proof preset cleans spaces");
-        // The mode and the protected LaTeX environments survive saving and loading.
+        // The mode, the protected LaTeX environments, and the variety of English survive saving and loading; a file
+        // written before the variety existed loads as British.
         s.space_mode = SpaceMode::KeepSpecial;
         s.latex_protected_envs = "tabular, array".to_owned();
+        s.english_variety = EnglishVariety::American;
         let (back, _) = Settings::from_json(&s.to_json()).unwrap();
         assert_eq!((back.space_mode, back.latex_protected_envs.as_str()), (SpaceMode::KeepSpecial, "tabular, array"));
+        assert_eq!(back.english_variety, EnglishVariety::American);
+        assert!(s.to_json().contains("\"english_variety\": \"american\""));
+        let (old, _) = Settings::from_json(r#"{ "preset": "proof" }"#).unwrap();
+        assert_eq!(old.english_variety, EnglishVariety::British);
     }
 
     #[test]

@@ -8,7 +8,7 @@ use crate::{
     engine::{self, Marked, html_escape, visible_spaces},
     formats::Format,
     rules::{ChangeClass, GROUPS, Kind, PRESETS, RULES},
-    settings::{Notice, Settings, SpaceMode},
+    settings::{EnglishVariety, Notice, Settings, SpaceMode},
 };
 use std::{
     cell::RefCell,
@@ -182,6 +182,9 @@ fn read_settings_from_dom(settings: &mut Settings) {
     // The space mode: the checked radio button at the top of the «Пробелы» group.
     let mode = select_all("input[name='space-mode']:checked").first().and_then(|el| el.dyn_ref::<HtmlInputElement>().map(HtmlInputElement::value));
     settings.space_mode = mode.as_deref().and_then(SpaceMode::parse).unwrap_or_default();
+    // The variety of English: the checked radio button above the presets (shown on the English page only).
+    let variety = select_all("input[name='english-variety']:checked").first().and_then(|el| el.dyn_ref::<HtmlInputElement>().map(HtmlInputElement::value));
+    settings.english_variety = variety.as_deref().and_then(EnglishVariety::parse).unwrap_or_default();
     if let Some(input) = by_id("latex-envs").dyn_ref::<HtmlInputElement>() {
         settings.latex_protected_envs = input.value();
     }
@@ -216,6 +219,11 @@ fn write_settings_to_dom(settings: &Settings) {
             input.set_checked(input.value() == settings.space_mode.as_str());
         }
     }
+    for el in select_all("input[name='english-variety']") {
+        if let Some(input) = el.dyn_ref::<HtmlInputElement>() {
+            input.set_checked(input.value() == settings.english_variety.as_str());
+        }
+    }
     if let Some(input) = by_id("latex-envs").dyn_ref::<HtmlInputElement>() {
         input.set_value(&settings.latex_protected_envs);
     }
@@ -223,8 +231,9 @@ fn write_settings_to_dom(settings: &Settings) {
     highlight_preset(settings.preset.as_deref());
 }
 
-/// Grey out the checkboxes of the rules the space mode switches off. Their ticks stay, so that returning to
-/// «Удалить лишние пробелы» restores everything as it was.
+/// Grey out the checkboxes of the rules the other settings switch off (see `Settings::suppresses`): the space mode,
+/// the variety of English, the formats. Their ticks stay, so that returning to «Удалить лишние пробелы» or to the
+/// other variety restores everything as it was.
 fn grey_out_rules(settings: &Settings) {
     for el in select_all("input[data-rule]") {
         let (Some(input), Some(id)) = (el.dyn_ref::<HtmlInputElement>(), el.get_attribute("data-rule")) else { continue };
@@ -263,7 +272,7 @@ fn highlight_preset(active: Option<&str>) {
 fn build_rule_list(settings: &Settings) {
     let mut html = String::new();
     // A page shows only the rules serving its locale (see `rules::Scope`); a group left without rules is left out.
-    let served = |rule: &&crate::rules::Rule| settings.locale.as_deref().is_none_or(|locale| rule.scope.serves(locale));
+    let served = |rule: &&crate::rules::Rule| settings.serves(rule);
     for group in GROUPS {
         if !RULES.iter().filter(served).any(|r| r.group == group) {
             continue;
@@ -715,6 +724,17 @@ pub fn start() {
             if rules_switched {
                 mark_stale(&msg("reason.output-format", &[]));
             }
+        });
+    }
+
+    // The variety of English greys out the rules of the other variety at once (the general listener below marks the
+    // output stale).
+    for radio in select_all("input[name='english-variety']") {
+        on(&radio, "change", |_| {
+            STATE.with_borrow_mut(|st| {
+                read_settings_from_dom(&mut st.settings);
+                grey_out_rules(&st.settings);
+            });
         });
     }
 

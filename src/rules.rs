@@ -120,7 +120,7 @@ impl Scope {
 
 /// Rules whose checkbox the page sets automatically from the input or output format; presets neither set nor compare
 /// them (the user may still tick or untick them by hand until the format changes again).
-pub const AUTO_RULES: [(&str, Auto); 14] = [
+pub const AUTO_RULES: [(&str, Auto); 16] = [
     ("protect_babel_quotes", Auto::LatexInput),
     ("protect_latex_math", Auto::LatexInput),
     ("protect_latex_comments", Auto::LatexInput),
@@ -135,6 +135,8 @@ pub const AUTO_RULES: [(&str, Auto); 14] = [
     ("ellipsis_unicode_macro", Auto::LatexOutput),
     ("latex_hyphens", Auto::LatexOutput),
     ("ruble_sign_latex", Auto::LatexOutput),
+    ("latex_sentence_capital", Auto::LatexOutput),
+    ("latex_interword_space", Auto::LatexOutput),
 ];
 
 /// The condition under which an automatic rule is ticked.
@@ -149,6 +151,16 @@ pub enum Auto {
 /// Replacing rules that turn into ambiguous ones when the output is LaTeX: the ruble sign «₽» has no glyph in the
 /// standard Cyrillic LaTeX fonts, so there the user is asked each time.
 pub const AMBIGUOUS_IN_LATEX: [&str; 1] = ["ruble_sign"];
+
+/// Rules switched off when the output is LaTeX, where TeX does their work itself: the two spaces between English
+/// sentences (LaTeX widens the space after a full stop unless `\frenchspacing` is on; `latex_sentence_capital` and
+/// `latex_interword_space` correct its guesses instead).
+pub const NOT_IN_LATEX_OUTPUT: [&str; 1] = ["sentence_spacing"];
+
+/// The English rules written for one variety only; the other variety switches them off (see
+/// `settings::EnglishVariety`).
+pub const BRITISH_RULES: [&str; 2] = ["dash_british", "quote_punct_british"];
+pub const AMERICAN_RULES: [&str; 2] = ["dash_american", "quote_punct_american"];
 
 /// A preset is a named combination of checkboxes. Which rules belong to which preset is stored in the rules themselves
 /// (and may be redefined by the user through the JSON settings).
@@ -368,18 +380,19 @@ pub const URL_PATTERN: &str = r#"\b(?i:(?:https?|ftp)://|www\.)(?:[^\s<>"«»„
 fn build_rules() -> Vec<Rule> {
     use ChangeClass::{Dash, Other, Punct, Space, Word};
     vec![
-        // ── −1. The pairing of LaTeX environments (ChkTeX 9, 10, 15, 17) ─────────────────────────────────────────
+        // ── −1. The pairing of LaTeX environments (ChkTeX Rules 9, 10, 15, 17) ───────────────────────────────────────
         // It runs before the protections, since `\begin{…}` and `\end{…}` are protected as commands later on and a
         // flag cannot be put on protected text; the scan itself steps over comments and verbatim text.
         Rule {
             id: "unpaired_environments", group: G_STRICT_FLAG, title: "Непарное окружение \\begin…\\end",
             hint: "подсветить \\begin{…} без своего \\end{…} и наоборот: «\\begin{itemize} … \\end{enumerate}».",
             class: Other, presets: STRICT_ONLY,
+            // ChkTeX Rules 9, 10, 15, 17: `\begin` and `\end` without a partner or of another name.
             scope: Scope::International,
             kind: Kind::Flag,
             steps: vec![contextual(r"\\(?:begin|end)\{[^{}\n]*\}", unpaired_environment_checker)],
         },
-        // ── −½. Basic LaTeX syntax (ChkTeX 1, 16, 24, 42, 45), LaTeX input only ──────────────────────────────────
+        // ── −½. Basic LaTeX syntax (ChkTeX Rules 1, 4–7, 16, 23, 24, 28, 42, 45), LaTeX input only ───────────────────
         // These run before the protections too, since they mark commands and formulae, which are protected later;
         // comments, verbatim text, and (where it matters) formulae are stepped over by `outside_latex_code`.
         Rule {
@@ -387,7 +400,7 @@ fn build_rules() -> Vec<Rule> {
             hint: "предложить защитить пробел после команды, который LaTeX иначе съест: «\\LaTeX is» → «\\LaTeX{} is» \
                 или «\\LaTeX\\ is».",
             class: Space, presets: FROM_PROOF,
-            // ChkTeX 1. A command name followed by spaces and a letter: TeX swallows the spaces, and the words run
+            // ChkTeX Rule 1: a command name followed by spaces and a letter: TeX swallows the spaces, and the words run
             // together. `\\([a-zA-Z]+)` is the command (group 1), `[ \t]+` the swallowed spaces, `(\p{L})` the
             // next letter (group 2). Offered: `{}` or a control space `\ `. Commands that print nothing (`\item`,
             // `\noindent`, font switches; see `SILENT_COMMANDS`) and a line break `\\` followed by a word are left alone.
@@ -400,8 +413,8 @@ fn build_rules() -> Vec<Rule> {
             hint: "подсветить знак формулы без пары: «$x + y» без закрывающего «$», лишний «\\)» или «\\[», не \
                 закрытый до пустой строки.",
             class: Other, presets: FROM_PROOF,
-            // ChkTeX 16. The math switches are paired by `unclosed_math`: a formula still open at a blank line or at
-            // the end of the text, a closing switch with nothing to close, and a switch inside a formula of another
+            // ChkTeX Rule 16: the math switches are paired by `unclosed_math`: a formula still open at a blank line or
+            // at the end of the text, a closing switch with nothing to close, and a switch inside a formula of another
             // kind are flagged. The regex only proposes the candidates; the scan decides.
             scope: Scope::International,
             kind: Kind::Flag,
@@ -412,7 +425,7 @@ fn build_rules() -> Vec<Rule> {
             hint: "предложить убрать пробел перед \\label и \\index, чтобы метка не отрывалась от текста: «Раздел \
                 \\label{s1}» → «Раздел\\label{s1}».",
             class: Space, presets: FROM_PROOF,
-            // ChkTeX 24. A space before `\label` or `\index` may let the word and its label or index entry fall on
+            // ChkTeX Rule 24: a space before `\label` or `\index` may let the word and its label or index entry fall on
             // different pages. `(\S)` is the character before (group 1), `[ \t]+` the spaces to remove, and the
             // command (group 2) ends at a word boundary, so that `\labelsep` is not taken for `\label`.
             scope: Scope::International,
@@ -424,8 +437,8 @@ fn build_rules() -> Vec<Rule> {
             hint: "предложить убрать пробел перед \\footnote, \\footnotemark и \\/: «слово \\footnote{…}» → \
                 «слово\\footnote{…}».",
             class: Space, presets: FROM_PROOF,
-            // ChkTeX 42. No space before `\footnote`, `\footnotemark`, or the italic correction `\/`: the mark would
-            // stand apart from its word. The groups are as in `latex_space_before_label`.
+            // ChkTeX Rule 42: no space before `\footnote`, `\footnotemark`, or the italic correction `\/`: the mark
+            // would stand apart from its word. The groups are as in `latex_space_before_label`.
             scope: Scope::International,
             kind: Kind::Ambiguous,
             steps: vec![contextual(r"(\S)[ \t]+(\\(?:footnote|footnotemark)\b|\\/)", space_removal_resolver)],
@@ -434,11 +447,70 @@ fn build_rules() -> Vec<Rule> {
             id: "latex_display_dollars", group: G_LATEX_SYNTAX, title: "Выключная формула $$…$$ → \\[…\\]?",
             hint: "предложить заменить устаревшее «$$…$$» на «\\[…\\]»: «$$x+y$$» → «\\[x+y\\]».",
             class: Other, presets: FROM_PROOF,
-            // ChkTeX 45. `$$…$$` is plain TeX and spoils the vertical spacing in LaTeX. The formula (group 1) is
+            // ChkTeX Rule 45: `$$…$$` is plain TeX and spoils the vertical spacing in LaTeX. The formula (group 1) is
             // `(?:[^$\\]|\\[\s\S])*?`: lazily, any characters but a dollar or a backslash, or an escaped pair.
             scope: Scope::International,
             kind: Kind::Ambiguous,
             steps: vec![contextual(r"\$\$((?:[^$\\]|\\[\s\S])*?)\$\$", display_dollars_resolver)],
+        },
+        Rule {
+            id: "latex_dotless_accents", group: G_LATEX_SYNTAX, title: "Акцент над «i», «j» → бесточечные \\i, \\j: «\\\"i» → «\\\"{\\i}»?",
+            hint: "предложить поставить акцент над бесточечной «i» или «j»: «na\\\"ive» → «na\\\"{\\i}ve».",
+            class: Other, presets: FROM_PROOF,
+            // ChkTeX Rule 7: an accent over «i» or «j» needs the dotless `\i` or `\j`, or the OT1 fonts print the dot
+            // under the accent. The accents are those of ChkTeX's `IJAccent` list: a symbol accent (group 1) followed
+            // by the letter in braces (group 2) or bare (group 3), or a letter accent `\u`, `\v`, `\H` (group 4)
+            // followed by the letter in braces (group 5) or after spaces (group 6). The acute `\'i` is decoded on
+            // import into «í» and comes back from the exporter as `\'{\i}` (see `formats::export`). Comments,
+            // verbatim text, and formulae (with their own `\hat`, `\imath`) are stepped over.
+            scope: Scope::Latin,
+            kind: Kind::Ambiguous,
+            steps: vec![contextual(
+                r#"\\([`^"~=.])[ \t]*(?:\{[ \t]*([ij])[ \t]*\}|([ij]))|\\([uvH])(?:[ \t]*\{[ \t]*([ij])[ \t]*\}|[ \t]+([ij]))"#,
+                dotless_accent_resolver,
+            )],
+        },
+        Rule {
+            id: "latex_italic_correction", group: G_LATEX_SYNTAX, title: "Курсивная поправка \\/: нет, лишняя, двойная, перед точкой или запятой",
+            hint: "предложить поставить или убрать курсивную поправку «\\/»: «{\\it word} and» → «{\\it word\\/} and», \
+                «{\\it word\\/}.» → «{\\it word}.».",
+            class: Other, presets: FROM_PROOF,
+            // The italic correction `\/` adds the small space an italic letter leans into. `\textit`, `\textsl`, and
+            // `\emph` add it themselves; the switches `\it`, `\itshape`, `\sl`, `\slshape`, `\em` (ChkTeX's `Italic`
+            // list) do not. The checks concern markup, not language, and serve every page. All four steps share
+            // `italic_correction_resolver`, which tells them apart by the name of the group that matched, and skips
+            // comments, verbatim text, formulae, and an escaped backslash (`\\/` is a line break and a slash).
+            scope: Scope::International,
+            kind: Kind::Ambiguous,
+            steps: vec![
+                // ChkTeX Rule 5: the correction twice, `\/\/` or `\/ \/`: one is enough.
+                contextual(r"(?P<double>\\/(?:[ \t]*\\/)+)", italic_correction_resolver),
+                // ChkTeX Rule 28: no correction before a full stop or a comma, which tuck under the italic letter;
+                // closing braces may stand between (`{\it word\/}.`). Offered: the braces and the mark without `\/`.
+                contextual(r"\\/(?P<punct>\}*[.,])", italic_correction_resolver),
+                // ChkTeX Rule 6: a group opened by an italic switch, `{\it …}`, ends without the correction before
+                // anything but a full stop, a comma, another closing brace, or a command (the resolver looks at the
+                // next character without consuming it, so that `{\it a}{\it b}` is checked twice). The group's content
+                // `[^{}]*` holds no braces: a nested group is left alone.
+                contextual(r"(?P<italic>\{\\(?:itshape|slshape|it|sl|em)\b[^{}]*)\}", italic_correction_resolver),
+                // ChkTeX Rule 4: a correction in upright text, where it does nothing (`\textit{word}\/`). The shape at
+                // the `\/` is followed through the groups by `italic_at`; the character before it (group `before`)
+                // keeps the offered variant from being empty and is never a backslash.
+                contextual(r"(?P<before>[^\\\s])\\/", italic_correction_resolver),
+            ],
+        },
+        Rule {
+            id: "latex_triple_quotes", group: G_LATEX_SYNTAX, title: "Три кавычки TeX подряд: «'''» → «''\\,'» или «'\\,''»?",
+            hint: "предложить разделить три кавычки TeX подряд узким пробелом: «```word' text''» → «``\\,`word' text''».",
+            class: Space, presets: FROM_PROOF,
+            // ChkTeX Rule 23: three TeX quotation characters in a row run together, and only the author knows which
+            // pair belongs to the outer quotation, so both ways are offered with a thin space `\,` between them.
+            // The import decodes ``` `` ``` into `formats::QUOTE_TEX_OPEN` and `''` into «”» from the left, so
+            // ``` ``` ``` arrives as the marker and «`», and `'''` as «”'». Unicode quotation marks in plain text are
+            // spaced by `nested_quotes_space`, which needs no choice.
+            scope: Scope::Latin,
+            kind: Kind::Ambiguous,
+            steps: vec![contextual(r"\u{E008}`|”'", triple_quotes_resolver)],
         },
         // ── 0. Protection (must run first: protected text is skipped by every later rule) ─────────────────────────
         // The LaTeX protections come first, the babel macros after them: the `"|` closing `\verb|a "b"|` is verbatim
@@ -490,6 +562,7 @@ fn build_rules() -> Vec<Rule> {
             // A straight quote followed by a babel-russian shorthand: `"---`, `"--*`, `"--~`, or one of the single
             // characters , = ~ - | / ' < > `. Switched on automatically for LaTeX input, off for plain text and
             // HTML, where `"Привет",мир` is an ordinary quotation that needs a space after the comma.
+            // ChkTeX Rule 18: the babel shorthands with «"» are no quotation marks and are kept from `quotes`.
             scope: Scope::International,
             kind: Kind::Protect,
             steps: vec![tpl(r#""(?:---|--\*|--~|[,=~|/'<>`-])"#, "")],
@@ -637,6 +710,7 @@ fn build_rules() -> Vec<Rule> {
             presets: FROM_SPACES,
             // (?m) makes `^` and `$` match at every line break. A human text needs no indentation by spaces, so any
             // spaces, tabs, or special spaces at the start of a line go, and likewise at its end.
+            // ChkTeX Rule 30: spaces at the ends of lines print as nothing.
             scope: Scope::International,
             kind: Kind::Replace,
             steps: vec![tpl(r"(?m)^[ \t\u{A0}\u{202F}\u{2009}]+", ""), tpl(r"(?m)[ \t\u{A0}\u{202F}\u{2009}]+$", "")],
@@ -647,6 +721,7 @@ fn build_rules() -> Vec<Rule> {
             title: "Схлопнуть повторные пробелы и табуляции (не для текста, выровненного пробелами)", class: Space,
             presets: FROM_SPACES,
             // Any run of spaces and tabs (two or more characters, or a single tab) becomes one ordinary space.
+            // ChkTeX Rule 30: several spaces print as one.
             scope: Scope::International,
             kind: Kind::Replace,
             steps: vec![tpl(r"[ \t]{2,}|\t", " ")],
@@ -658,6 +733,7 @@ fn build_rules() -> Vec<Rule> {
             // \n                              the line break that ends a line of text;
             // (?:[ \t\u{A0}\u{202F}\u{2009}]*\n){2,}   two or more lines that are empty or hold only spaces.
             // One blank line is enough to separate paragraphs (LaTeX treats any number of them as one anyway).
+            // ChkTeX Rule 30: several blank lines make one paragraph break.
             scope: Scope::International,
             kind: Kind::Replace,
             steps: vec![tpl(r"\n(?:[ \t\u{A0}\u{202F}\u{2009}]*\n){2,}", "\n\n")],
@@ -702,6 +778,7 @@ fn build_rules() -> Vec<Rule> {
                 → «ушла... и». Внутри оно хранится как «…»: в LaTeX выводится \\ldots, в остальных форматах — три \
                 точки.",
             class: Punct, presets: FROM_PUNCT,
+            // ChkTeX Rule 11: three full stops become an ellipsis.
             scope: Scope::Cyrillic,
             kind: Kind::Replace,
             steps: vec![
@@ -849,6 +926,7 @@ fn build_rules() -> Vec<Rule> {
             presets: FROM_PROOF,
             // A hyphen touching one word and separated from the other by spaces, after the certain cases above are
             // settled. Ambiguous: by default (CLAUDE.md) it is a dash, but it may be a hyphen with a typo.
+            // ChkTeX Rule 8: a hyphen glued to one word only is offered as a dash.
             scope: Scope::Russian,
             kind: Kind::Ambiguous,
             // Any dash-like character counts: hyphen, en dash, figure dash (U+2012), minus (U+2212).
@@ -863,6 +941,7 @@ fn build_rules() -> Vec<Rule> {
             class: Dash, presets: STRICT_ONLY,
             // «чёрно—белый», «что–то»: a dash-like character glued between two lower-case letters is most likely a
             // hyphen. A capital after it («Бойля—Мариотта») is a joint name and is not matched.
+            // ChkTeX Rule 8: a dash between two lower-case letters is offered as a hyphen.
             scope: Scope::Russian,
             kind: Kind::Ambiguous,
             steps: vec![tpl(r"([а-яё])[–‒—−]([а-яё])", "${1}-${2}")],
@@ -947,6 +1026,7 @@ fn build_rules() -> Vec<Rule> {
             hint: "поставить короткое тире в диапазоне лет: «1991-1999» → «1991–1999».",
             presets: FROM_PUNCT,
             // Two four-digit numbers joined by a hyphen or any dash, with optional spaces: an en dash without spaces.
+            // ChkTeX Rule 8: an en dash between the years of a range.
             scope: Scope::International,
             kind: Kind::Replace,
             steps: vec![tpl(r"\b(\d{4})[ \t]*[-–—][ \t]*(\d{4})\b", "${1}–${2}")],
@@ -959,6 +1039,7 @@ fn build_rules() -> Vec<Rule> {
             // spaces, followed by «в.», «вв.», «вв» without its dot, «век…», or «столет…» (captured as group 3 with
             // its spaces), or by a glued «в» («XX-XXIв»), which cannot be the preposition. The trailing word is
             // required: without it «C - D» or «I - V» in an English text would be caught too.
+            // ChkTeX Rule 8: an en dash between the Roman numerals of a range.
             scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![tpl(
@@ -975,6 +1056,7 @@ fn build_rules() -> Vec<Rule> {
             // ($|[^\d\-])   an end or, again, neither a digit nor a hyphen.
             // The guards exclude chains such as phone numbers «555-35-35» and ISO dates «2024-12-05». The step is
             // repeated because the trailing guard character is consumed: «1-2,3-4» needs a second pass for «3-4».
+            // ChkTeX Rule 8: an en dash, not a hyphen, between the numbers of a range.
             scope: Scope::International,
             kind: Kind::Replace,
             steps: vec![
@@ -986,6 +1068,8 @@ fn build_rules() -> Vec<Rule> {
             id: "hyphen_to_dash", group: G_SYMBOLS, title: "Дефис между пробелами → тире", class: Dash,
             hint: "конвертировать конструкции вроде « - » в « — »: «Москва - столица» → «Москва~— столица».",
             presets: FROM_PUNCT,
+            // ChkTeX Rule 8: the length of a dash depends on its place; Russian usage wants a spaced em dash between
+            // words and a closed en dash between numbers.
             scope: Scope::Cyrillic,
             kind: Kind::Replace,
             steps: vec![
@@ -1007,6 +1091,48 @@ fn build_rules() -> Vec<Rule> {
                 // An em dash glued to one word only: «слово— слово», «слово —слово» get their missing space.
                 tpl(r"(\S)—[ \t]+", "${1} — "),
                 tpl(r"(\S)[ \t]+—(\S)", "${1} — ${2}"),
+            ],
+        },
+        Rule {
+            id: "dash_british", group: G_SYMBOLS, title: "Тире между словами по-британски: «word – word»", class: Dash,
+            hint: "поставить между словами короткое тире с пробелами, как принято в британском английском: «word - word» \
+                → «word~– word».",
+            presets: FROM_PUNCT,
+            // ChkTeX Rule 8 in its English form: the length of a dash depends on its place. British usage puts a
+            // spaced en dash between words; the space before it is a no-break one, so that no line begins with the
+            // dash (LaTeX `word~-- word`). A closed em dash, «I—I don't know», is left as the author wrote it. Only
+            // for British English (see `BRITISH_RULES`); `dash_american` is its counterpart.
+            scope: Scope::English,
+            kind: Kind::Replace,
+            steps: vec![
+                // Between two numbers only a closed en dash is right: «5 - 9», «5 — 9» → «5–9».
+                tpl(SPACED_DASH_BETWEEN_NUMBERS, "${1}–${2}"),
+                // One to three hyphens, an en dash, a figure dash, or an em dash, spaced, after a word. The next word
+                // is not captured, so that «a - b - c» is caught in one pass.
+                tpl(r"(\S)[ \t\u{A0}]+(?:-{1,3}|[–‒—])[ \t]+", "${1}\u{A0}– "),
+                // The same at the end of a line.
+                tpl(r"(?m)(\S)[ \t\u{A0}]+(?:-{1,3}|[–‒—])[ \t]*$", "${1}\u{A0}–"),
+                // An em dash spaced on one side only: «word— word», «word —word».
+                tpl(r"(\S)—[ \t]+", "${1}\u{A0}– "),
+                tpl(r"(\S)[ \t\u{A0}]+—(\S)", "${1}\u{A0}– ${2}"),
+            ],
+        },
+        Rule {
+            id: "dash_american", group: G_SYMBOLS, title: "Тире между словами по-американски: «word—word»", class: Dash,
+            hint: "поставить между словами длинное тире без пробелов, как принято в американском английском: «word - \
+                word» → «word—word».",
+            presets: FROM_PUNCT,
+            // ChkTeX Rule 8 in its American form: a closed em dash between words (LaTeX `word---word`). The patterns
+            // are those of `dash_british`; only the replacements differ. Only for American English (see
+            // `AMERICAN_RULES`).
+            scope: Scope::English,
+            kind: Kind::Replace,
+            steps: vec![
+                tpl(SPACED_DASH_BETWEEN_NUMBERS, "${1}–${2}"),
+                tpl(r"(\S)[ \t\u{A0}]+(?:-{1,3}|[–‒—])[ \t]+", "${1}—"),
+                tpl(r"(?m)(\S)[ \t\u{A0}]+(?:-{1,3}|[–‒—])[ \t]*$", "${1}—"),
+                tpl(r"(\S)—[ \t]+", "${1}—"),
+                tpl(r"(\S)[ \t\u{A0}]+—(\S)", "${1}—${2}"),
             ],
         },
         Rule {
@@ -1062,6 +1188,7 @@ fn build_rules() -> Vec<Rule> {
             //                            so that the hexadecimal «0x1F» is no product either.
             // The sign becomes «×» between two narrow no-break spaces. The step runs twice, because the guard after
             // the right factor is consumed: «3x4x5» needs a second pass for «4x5».
+            // ChkTeX Rule 29: the multiplication sign, not a letter x, between numbers.
             scope: Scope::International,
             kind: Kind::Replace,
             steps: vec![
@@ -1156,9 +1283,9 @@ fn build_rules() -> Vec<Rule> {
             id: "single_quotes", group: G_PUNCT, title: "Одинарные или смешанные кавычки: 'так', `так', ``так' → «так»?",
             hint: "предложить «ёлочки» вместо одинарных или смешанных кавычек: «'так'», «`так'» → ««так»».",
             class: Punct, presets: FROM_PUNCT,
-            // ChkTeX 32–34: a quotation opened by «'» instead of «`», closed by «`» instead of «'», or opened and
-            // closed by marks of different kinds. In a Russian text any of them is most likely meant as «…», but
-            // linguists write glosses in single quotes, so it is only offered. The regex:
+            // ChkTeX Rules 32, 33, 34: a quotation opened by «'» instead of «`», closed by «`» instead of «'», or
+            // opened and closed by marks of different kinds. In a Russian text any of them is most likely meant as «…»,
+            // but linguists write glosses in single quotes, so it is only offered. The regex:
             //   `(^|[\s(\[«„“—\u{E000}\u{E001}])`   group 1: the start of a line or what may stand before a quotation;
             //   `([`'‘‚\u{E008}])`              group 2: the opening mark (`\u{E008}` is a decoded TeX ``);
             //   `([^\s`'‘’‚\u{E008}”]…)`        group 3: the quoted text, starting with no space; inside it, a quote
@@ -1182,7 +1309,7 @@ fn build_rules() -> Vec<Rule> {
             kind: Kind::Replace,
             steps: vec![
                 tpl(r"(\p{L})'", "${1}’"),
-                // ChkTeX 19: the acute accent «´» (U+00B4) or a backtick between two letters is an apostrophe too:
+                // ChkTeX Rule 19: the acute accent «´» (U+00B4) or a backtick between two letters is an apostrophe too:
                 // «it´s», «д`Артаньян». At a word start a backtick opens a TeX quotation and is left alone.
                 tpl(r"(\p{L})[´`](\p{L})", "${1}’${2}"),
             ],
@@ -1195,6 +1322,7 @@ fn build_rules() -> Vec<Rule> {
             // `formats::QUOTE_TEX_OPEN`), any text without other quotes or a line break, and a closing ” (which is
             // also what the TeX `''` is decoded to). The pair becomes straight quotes, and the `quotes` rule right
             // after it chooses «» or „“ by the nesting depth.
+            // ChkTeX Rule 34: English quotation marks are set the Russian way, each on its own side.
             scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![tpl(r#"[“”\u{E008}]([^“”„"«»\u{E008}\n]*)”"#, r#""${1}""#)],
@@ -1206,6 +1334,7 @@ fn build_rules() -> Vec<Rule> {
             presets: FROM_PUNCT,
             // Every straight quote; the replacer weighs all quotes of its line at once (see `quotes_resolver`) and
             // replaces them only if the line resolves unambiguously. The others are left to `quotes_unresolved`.
+            // ChkTeX Rule 18: straight quotation marks become typographic ones.
             scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![contextual(r#"""#, quotes_resolver)],
@@ -1231,6 +1360,7 @@ fn build_rules() -> Vec<Rule> {
             //   (?P<pre>^|[\s(\[«„/—–>-])?" a straight quote; after a line start, a space, an opening bracket, a
             //                               dash, or the end of an HTML tag it opens a quotation, otherwise closes;
             //   (?P<open>[«„]), (?P<close>[»“])   existing typographic quotes, counted to keep the depth right.
+            // ChkTeX Rule 18: straight quotation marks that `quotes` could not place are offered.
             scope: Scope::Russian,
             kind: Kind::Ambiguous,
             steps: vec![stateful(r#"(?m)(?P<pre>^|[\s(\[«„/—–>-])?"|(?P<open>[«„])|(?P<close>[»“])"#, quotes_replacer)],
@@ -1247,9 +1377,9 @@ fn build_rules() -> Vec<Rule> {
                 // letter or digit: the missing space is inserted. The quotes rule has already decided which is which.
                 tpl(r"([\p{L}\d])([«„])", "${1} ${2}"),
                 tpl(r"(»)([\p{L}\d])", "${1} ${2}"),
-                // A Cyrillic letter glued to a bracket whose content contains a space: «текст(см. выше)». A content
-                // without spaces is left alone, since «студент(ка)» and «f(x)» are written so on purpose (the strict
-                // modes offer it: `space_around_brackets_tight`). ChkTeX 36. The content, on one line, is
+                // ChkTeX Rule 36: a Cyrillic letter glued to a bracket whose content contains a space: «текст(см.
+                // выше)». A content without spaces is left alone, since «студент(ка)» and «f(x)» are written so on
+                // purpose (the strict modes offer it: `space_around_brackets_tight`). The content, on one line, is
                 //   `(?:[^()\n]|\([^()\n]*\))*`   characters other than brackets, or a nested bracketed piece;
                 //   `[ \t]`                       with at least one space or tab somewhere,
                 // so that «Это(пример (вложенный))и» becomes «Это (пример (вложенный)) и».
@@ -1272,14 +1402,48 @@ fn build_rules() -> Vec<Rule> {
             // A word (or a digit), a full stop, closing quotes, and possibly a full stop already after them. In Russian
             // the full stop goes after the closing quote. The function keeps abbreviations such as «т. д.» and «др.»,
             // whose dot belongs to the word.
+            // ChkTeX Rule 38 in its Russian form: the full stop goes after the closing quotation mark.
             scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![func(r"(\p{L}+|\d)\.([»“]+)\.?", period_quote_replacement)],
         },
         Rule {
+            id: "nested_quotes_space", group: G_PUNCT, title: "Узкий пробел между вложенными кавычками: “‘word’” → “\u{202F}‘word’\u{202F}”",
+            hint: "отделить узким неразрывным пробелом кавычку внутренней цитаты от внешней: «“‘Yes’ he said”» → \
+                «“\\,‘Yes’ he said”».",
+            class: Space, presets: FROM_PUNCT,
+            // ChkTeX Rule 23 for Unicode quotation marks: a single and a double mark side by side run together, and a
+            // narrow no-break space (LaTeX `\,`) parts them. Unlike the TeX characters of `latex_triple_quotes`, the
+            // marks show which is which, so nothing is asked. The TeX opening quotes (`formats::QUOTE_TEX_OPEN`)
+            // count as «“». A closing «’» may be an apostrophe («the boys’”»); the space looks right there too.
+            scope: Scope::Latin,
+            kind: Kind::Replace,
+            steps: vec![
+                tpl(r"([“\u{E008}])‘", "${1}\u{202F}‘"),
+                tpl(r"‘([“\u{E008}])", "‘\u{202F}${1}"),
+                tpl(r"’”", "’\u{202F}”"),
+                tpl(r"”’", "”\u{202F}’"),
+            ],
+        },
+        Rule {
+            id: "quote_punct_american", group: G_PUNCT, title: "Точка и запятая внутри кавычек по-американски: “word”. → “word.”",
+            hint: "внести точку или запятую внутрь закрывающей кавычки, как принято в американском английском: \
+                «“word”.» → «“word.”».",
+            class: Punct, presets: FROM_PUNCT,
+            // ChkTeX Rule 38, American usage: a full stop or a comma always goes inside the closing double quotation
+            // mark, whatever belongs to the quotation. `([^\s])` is the last character quoted (group 1), so that a
+            // lone mark is not taken for a closing one; a straight «"» after a digit is an inch or a ditto mark
+            // («5".»), not a quotation mark, and is left alone. A closing «’» may be an apostrophe («the boys’.»)
+            // and is left alone too. Only for American English (see `AMERICAN_RULES`).
+            scope: Scope::English,
+            kind: Kind::Replace,
+            steps: vec![tpl(r"([^\s])(”)([.,])", "${1}${3}${2}"), tpl(r#"([^\s\d])(")([.,])"#, "${1}${3}${2}")],
+        },
+        Rule {
             id: "dedupe_punct", group: G_PUNCT, title: "Удвоенные «,,», «;;», «::» и «?», «!», «…» по обе стороны кавычки",
             hint: "убрать повторённые знаки: «,,» → «,», «;;» → «;» и «?», «!», «…» по обе стороны кавычки.",
             class: Punct, presets: FROM_PUNCT,
+            // ChkTeX Rule 38: doubled marks on both sides of a closing quotation mark.
             scope: Scope::Cyrillic,
             kind: Kind::Replace,
             steps: vec![
@@ -1312,6 +1476,7 @@ fn build_rules() -> Vec<Rule> {
             id: "space_before_punct", group: G_PUNCT, title: "Убрать пробелы перед знаками и внутри скобок",
             hint: "убрать пробелы перед знаками препинания и внутри скобок: «слово , ( так )» → «слово, (так)».",
             class: Space, presets: FROM_PUNCT,
+            // ChkTeX Rules 26 and 37: no space before punctuation or inside brackets.
             scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![
@@ -1656,6 +1821,7 @@ fn build_rules() -> Vec<Rule> {
             id: "nbsp_initials", group: G_NBSP, title: "Инициалы: «А.\u{202F}С.\u{202F}Пушкин», «Пушкин\u{A0}А.\u{202F}С.»",
             hint: "соединить инициалы и фамилию: «А. С. Пушкин» → «А.\\,С.~Пушкин».",
             class: Space, presets: FROM_SPACES,
+            // ChkTeX Rule 12 in its Russian form (see `nbsp_abbreviations`).
             scope: Scope::Cyrillic,
             kind: Kind::Replace,
             steps: vec![
@@ -1792,6 +1958,8 @@ fn build_rules() -> Vec<Rule> {
             id: "nbsp_abbreviations", group: G_NBSP, title: "Сокращения: «т.\u{202F}е.», «до\u{A0}н.\u{202F}э.», «с.\u{202F}г.»",
             hint: "соединить части сокращений: «т. е.» → «т.\\,е.», «до н. э.» → «до~н.\\,э.», «P.S.» → «P.\\,S.».",
             class: Space, presets: FROM_SPACES,
+            // ChkTeX Rule 12 in its Russian form: babel-russian sets `\frenchspacing`, so the space after an
+            // abbreviation needs no `\ `; what matters is that no line break parts the abbreviation from its word.
             scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![
@@ -1818,6 +1986,7 @@ fn build_rules() -> Vec<Rule> {
             id: "nbsp_addresses", group: G_NBSP, title: "Адреса: «ул.\u{A0}Ленина», «д.\u{A0}5», «корп.\u{A0}2», «оф.\u{A0}3»",
             hint: "привязать адресные сокращения: «ул. Ленина» → «ул.~Ленина», «д. 5» → «д.~5».",
             class: Space, presets: FROM_SPACES,
+            // ChkTeX Rule 12 in its Russian form (see `nbsp_abbreviations`).
             scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![
@@ -1881,6 +2050,7 @@ fn build_rules() -> Vec<Rule> {
             hint: "привязать ссылку к слову перед ней: «см. выше» → «см.~выше», «рис. 3» → «рис.~3», «рис. \\ref{f1}» \
                 → «рис.~\\ref{f1}».",
             class: Space, presets: FROM_SPACES,
+            // ChkTeX Rules 2 and 12 (the latter in its Russian form, see `nbsp_abbreviations`).
             scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![
@@ -1900,8 +2070,8 @@ fn build_rules() -> Vec<Rule> {
                 tpl(r"\b((?i:тел))\.[ \t]*([+(\d])", "${1}.\u{A0}${2}"),
                 // «тов.» is tied to the surname or initial after it: «тов. Иванов».
                 tpl(r"\b((?i:тов))\.[ \t]*([А-ЯЁ])", "${1}.\u{A0}${2}"),
-                // ChkTeX 2: a word before a LaTeX reference or citation command is tied to it, so that a line break
-                // never parts «рисунок» from its number: «рисунок~\ref{f}», «работу~\cite{a}». The word has two
+                // ChkTeX Rule 2: a word before a LaTeX reference or citation command is tied to it, so that a line
+                // break never parts «рисунок» from its number: «рисунок~\ref{f}», «работу~\cite{a}». The word has two
                 // letters or more (shorter ones are tied by the preposition rules); the commands are ChkTeX's `Linker`
                 // list with the common relatives: `\ref`, `\vref`, `\pageref`, `\eqref`, `\autoref`, `\cref`,
                 // `\Cref`, `\nameref`, and `\cite` with its variants (`\citep`, `\citet`, …).
@@ -1921,6 +2091,7 @@ fn build_rules() -> Vec<Rule> {
             // a special space and a length of two: ordinary spaces first and then a special one, or a special one
             // and then anything. The strongest space stays (see `strongest_space`). Runs after every rule that places
             // no-break spaces, so that their combinations with the spaces of the source are caught as well.
+            // ChkTeX Rule 39: an ordinary space next to a no-break one (LaTeX `~`) prints as two.
             scope: Scope::International,
             kind: Kind::Replace,
             steps: vec![func(
@@ -1929,10 +2100,25 @@ fn build_rules() -> Vec<Rule> {
             )],
         },
         Rule {
+            id: "quote_punct_british", group: G_PROOF, title: "Точка или запятая перед кавычкой: “word.” → “word”.?",
+            hint: "предложить вынести точку или запятую за закрывающую кавычку, если она не относится к цитате, как \
+                принято в британском английском: «‘word,’» → «‘word’,».",
+            class: Punct, presets: FROM_PROOF,
+            // ChkTeX Rule 38, British (logical) usage: a full stop or a comma stands inside the quotation marks only
+            // if it belongs to the quotation, and only the author knows whether it does (‘He said, “I am going.”’
+            // keeps its full stop inside), so the move is offered, not made. Group 1 is the last character quoted,
+            // not a mark itself; group 2 the mark; group 3 the closing quotation mark. Only for British English (see
+            // `BRITISH_RULES`).
+            scope: Scope::English,
+            kind: Kind::Ambiguous,
+            steps: vec![tpl(r#"([^\s.,])([.,])(["”’])"#, "${1}${3}${2}")],
+        },
+        Rule {
             id: "ellipsis_suspicious", group: G_PROOF, title: "Две точки «..» или «.?» — многоточие?", class: Punct,
             hint: "спросить, не многоточие ли две точки или «.?»: «Ну..» → «Ну…», «Что.?» → «Что?..».",
             // From preset 3 on: two dots are always doubtful, so the place is marked red and offered, never fixed.
             presets: FROM_PROOF,
+            // ChkTeX Rule 11: two full stops are offered as an ellipsis.
             scope: Scope::Cyrillic,
             kind: Kind::Ambiguous,
             steps: vec![
@@ -1948,6 +2134,7 @@ fn build_rules() -> Vec<Rule> {
             hint: "предложить внести «?» или «!» внутрь кавычек: «Он спросил «Кто там»?» → «Он спросил «Кто там?»».",
             presets: STRICT_ONLY,
             // «Ты читал «Войну и мир»?» is right as it is, «он крикнул «Стой»!» probably not: the user decides.
+            // ChkTeX Rule 38 in its Russian form: «?» and «!» after a quotation mark are offered inside it.
             scope: Scope::Russian,
             kind: Kind::Ambiguous,
             steps: vec![tpl(r"»([?!]+)", "${1}»")],
@@ -1979,8 +2166,9 @@ fn build_rules() -> Vec<Rule> {
             id: "space_around_brackets_tight", group: G_STRICT_AMB, title: "Скобка вплотную к слову: «текст(пример)» → «текст (пример)»?",
             hint: "предложить пробел перед скобкой, прилипшей к слову: «текст(пример)» → «текст (пример)».",
             class: Space, presets: STRICT_ONLY,
-            // ChkTeX 36 for the cases `space_around_brackets` leaves alone: one word in brackets glued to a Cyrillic
-            // word, «текст(пример)» or «(пример)текст». It may be a missing space or a deliberate «студент(ка)».
+            // ChkTeX Rule 36: for the cases `space_around_brackets` leaves alone, one word in brackets glued to a
+            // Cyrillic word, «текст(пример)» or «(пример)текст». It may be a missing space or a deliberate
+            // «студент(ка)».
             scope: Scope::Cyrillic,
             kind: Kind::Ambiguous,
             steps: vec![
@@ -2140,6 +2328,7 @@ fn build_rules() -> Vec<Rule> {
             // Whatever «--» (or «---») survived all the dash rules above: `hyphen_to_dash` takes the spaced ones and
             // `number_range` the single hyphens, so here are the glued or half-glued «5--7», «слово--слово»,
             // «слово-- слово». Runs before the LaTeX markers of section 6, so that its dashes get `"---` and `"--~`.
+            // ChkTeX Rule 8: double hyphens left over become the dash their place calls for.
             scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![
@@ -2163,6 +2352,7 @@ fn build_rules() -> Vec<Rule> {
             hint: "записать тире в начале реплики диалога макросом babel: «— Привет» → «\"--*Привет».",
             presets: NO_PRESET,
             // A line start, optional spaces, a dash, and at least one space (ordinary or no-break).
+            // ChkTeX Rule 8: the dialogue dash as babel-russian writes it in LaTeX output.
             scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![tpl(r"(?m)^[ \t]*—[ \t\u{A0}]+", "\u{E001}")],
@@ -2173,6 +2363,7 @@ fn build_rules() -> Vec<Rule> {
                 → «Москва \"--- столица».",
             // A non-space, any spaces (ordinary or no-break), a dash, and spaces after it. The dash already carries
             // its no-break space before it in LaTeX, so no stray `~` is left in front of `"---`.
+            // ChkTeX Rule 8: the dash between words as babel-russian writes it in LaTeX output.
             scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![tpl(r"(\S)[ \t\u{A0}]*—[ \t]+", "${1}\u{E000}")],
@@ -2182,6 +2373,7 @@ fn build_rules() -> Vec<Rule> {
             hint: "записать тире в совместных названиях макросом babel: «Бойля—Мариотта» → «Бойля\"--~Мариотта».",
             class: Dash, presets: NO_PRESET,
             // A lower-case letter, a dash without spaces, a capital letter.
+            // ChkTeX Rule 8: the dash of joint names as babel-russian writes it in LaTeX output.
             scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![tpl(r"([а-яё])—([А-ЯЁ])", "${1}\u{E002}${2}")],
@@ -2190,6 +2382,7 @@ fn build_rules() -> Vec<Rule> {
             id: "ellipsis_macros", group: G_LATEX, title: "Многоточия «...», «?..», «!..» → \\ldotst, \\ldotsq, \\ldotse",
             hint: "записать многоточия макросами: «...» → «\\ldotst», «?..» → «\\ldotsq», «!..» → «\\ldotse».",
             class: Punct, presets: NO_PRESET,
+            // ChkTeX Rule 11: an ellipsis is written as a macro in LaTeX output.
             scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![
@@ -2203,6 +2396,7 @@ fn build_rules() -> Vec<Rule> {
             id: "ellipsis_unicode_macro", group: G_LATEX, title: "Юникодное многоточие «…» → \\ldotst{}", class: Punct,
             hint: "записать юникодное многоточие макросом: «так…» → «так\\ldotst{}».",
             presets: NO_PRESET,
+            // ChkTeX Rule 11: the Unicode ellipsis is written as a macro in LaTeX output.
             scope: Scope::Russian,
             kind: Kind::Replace,
             steps: vec![tpl(r"[ \t]*…", "\u{E003}")],
@@ -2360,6 +2554,7 @@ fn build_rules() -> Vec<Rule> {
             class: Punct, presets: STRICT_ONLY,
             // Every quotation mark, the TeX opening quotes from LaTeX input (U+E008) included, plus blank lines, at
             // which the nesting is reset; see `quote_nesting_checker`.
+            // ChkTeX Rules 9, 10, 15, 17, 34: quotation marks without a partner or of the wrong level.
             scope: Scope::Russian,
             kind: Kind::Flag,
             steps: vec![stateful(r"\n[ \t]*\n|[«»„“”\u{E008}]", quote_nesting_checker)],
@@ -2367,9 +2562,9 @@ fn build_rules() -> Vec<Rule> {
         Rule {
             id: "unpaired_brackets", group: G_STRICT_FLAG, title: "Непарная скобка", class: Punct, presets: STRICT_ONLY,
             hint: "подсветить скобку без пары: «(текст» или «текст]».",
-            // ChkTeX 9, 10, 15, 17: round, square, and curly brackets are paired over the whole text with a stack (see
-            // `unmatched_brackets`); a closing bracket of the wrong kind, a closing one with no opening one, and an
-            // opening one never closed are flagged. Protected text (formulae, commands with keys) is not looked at.
+            // ChkTeX Rules 9, 10, 15, 17: round, square, and curly brackets are paired over the whole text with a stack
+            // (see `unmatched_brackets`); a closing bracket of the wrong kind, a closing one with no opening one, and
+            // an opening one never closed are flagged. Protected text (formulae, commands with keys) is not looked at.
             scope: Scope::International,
             kind: Kind::Flag,
             steps: vec![contextual(r"[()\[\]{}]", unpaired_bracket_checker)],
@@ -2379,6 +2574,7 @@ fn build_rules() -> Vec<Rule> {
             hint: "подсветить короткое тире вне диапазонов, минус не перед числом и цифровое тире «‒».",
             class: Dash, presets: STRICT_ONLY,
             // The leading alternatives match the correct uses without group 1, so only the remaining signs are flagged.
+            // ChkTeX Rule 8: dashes out of their usual places are flagged.
             scope: Scope::Cyrillic,
             kind: Kind::Flag,
             steps: vec![
@@ -2448,6 +2644,7 @@ fn build_rules() -> Vec<Rule> {
             presets: FROM_PROOF,
             // Two or more hyphens that survived `hyphen_to_dash` (which handles them between spaces): «слово--слово»
             // may be a dash or a typo, «-----» a frame. Only shown, never changed.
+            // ChkTeX Rule 8: double hyphens that no rule could resolve are flagged.
             scope: Scope::International,
             kind: Kind::Flag,
             steps: vec![flag(r"-{2,}")],
@@ -2546,6 +2743,68 @@ fn build_rules() -> Vec<Rule> {
             steps: vec![flag(
                 r#"[^A-Za-zàéÀÉА-ЯЁа-яё0-9\s!?.,:;()\[\]{}"'’\-/+=*&%$#@_<>|~^«»„“—–…№§©®™°±×−₽²³\u{AD}\u{2011}\u{E000}-\u{F8FF}]+"#,
             )],
+        },
+        // ── English sentences, last: they read the spaces after all other rules have set them ─────────────────────
+        Rule {
+            id: "sentence_spacing", group: G_SPACES, title: "Два пробела между предложениями (не в выводе LaTeX)",
+            hint: "поставить между английскими предложениями двойной пробел: «Done. Next» → «Done.␣␣Next».",
+            class: Space, presets: FROM_SPACES,
+            // ChkTeX Rule 13 outside TeX: English typing puts a wider space between sentences than between words,
+            // and the house style of SchiK writes it as two spaces (`formats::SENTENCE_SPACE`: two spaces in plain
+            // text and Markdown, «&nbsp; » in HTML). In LaTeX output TeX widens the space itself, and the rule is
+            // switched off (`NOT_IN_LATEX_OUTPUT`); `latex_sentence_capital` and `latex_interword_space` correct
+            // TeX's guesses there instead.
+            //   `\b([\p{L}\d][\p{L}\d'’\-]*)`  the last word of the sentence (group 1);
+            //   `([.!?]+)`                     its final marks (group 2);
+            //   `([”’"»)\]]*)`                 closing quotation marks and brackets (group 3);
+            //   `[ \t]+`                       the spaces, any number, to be replaced.
+            // The resolver decides whether a sentence ends there (`ends_sentence`: not after an abbreviation from
+            // `ENGLISH_ABBREVIATIONS`, an initial, or an ellipsis) and whether the next one begins (`starts_sentence`,
+            // which looks at the following text without consuming it).
+            scope: Scope::English,
+            kind: Kind::Replace,
+            steps: vec![contextual(r#"\b([\p{L}\d][\p{L}\d'’\-]*)([.!?]+)([”’"»)\]]*)[ \t]+"#, sentence_space_resolver)],
+        },
+        Rule {
+            id: "latex_sentence_capital", group: G_LATEX, title: "Конец предложения после прописной в выводе LaTeX: «NASA.» → «NASA\\@.»",
+            hint: "поставить «\\@» перед точкой, которая кончает предложение после прописной буквы: «by NASA. The» → \
+                «by NASA\\@. The».",
+            class: Space, presets: NO_PRESET,
+            // ChkTeX Rule 13 in LaTeX: TeX takes a full stop after a capital for an abbreviation («J. Smith») and
+            // follows it with an ordinary space; at the end of a sentence `\@` before the stop restores the wider
+            // space (`formats::SENTENCE_END_AFTER_CAPITAL`). Switched on automatically for LaTeX output. The groups
+            // are those of `sentence_spacing`, except that the word ends in a capital (group 1, two characters at
+            // least, so that an initial is left alone) and the spaces are kept (group 4).
+            scope: Scope::English,
+            kind: Kind::Replace,
+            steps: vec![contextual(r#"\b([\p{L}\d]*\p{Lu})([.!?]+)([”’"»)\]]*)([ \t]+)"#, sentence_capital_resolver)],
+        },
+        Rule {
+            id: "latex_interword_space", group: G_LATEX, title: "Пробел после сокращения в выводе LaTeX: «e.g. the» → «e.g.\\ the»",
+            hint: "в выводе LaTeX защитить обычный пробел после сокращения внутри предложения: «e.g. the» → «e.g.\\ the», \
+                «Mr. Smith» → «Mr.~Smith».",
+            class: Space, presets: NO_PRESET,
+            // ChkTeX Rule 12: TeX widens the space after a full stop that follows a lower-case letter, as between
+            // sentences; after an abbreviation inside a sentence the space must stay ordinary. Switched on
+            // automatically for LaTeX output: plain text and HTML know no such widening.
+            scope: Scope::English,
+            kind: Kind::Replace,
+            steps: vec![
+                // A title before a name, «Mr. Smith»: a tie, which also keeps the two on one line (LaTeX `Mr.~Smith`).
+                tpl(r"\b(Mr|Mrs|Ms|Mx|Dr|Prof|St|Rev|Hon|Gen|Capt|Lt|Col|Sgt|Mt|Ft)\.[ \t]+(\p{Lu})", "${1}.\u{A0}${2}"),
+                // A reference before its number, «Fig. 3», «pp. 5–7»: a tie as well (LaTeX `Fig.~3`).
+                tpl(r"\b([Ff]igs?|[Ee]qs?|[Nn]os?|[Vv]ols?|[Cc]hs?|[Ss]ecs?|pp?)\.[ \t]+(\d)", "${1}.\u{A0}${2}"),
+                // Any abbreviation of `ENGLISH_ABBREVIATIONS` or a dotted one («e.g.», «i.e.», «a.m.») before a
+                // lower-case word, a digit, or a bracket: a control space (`formats::INTERWORD_SPACE`, LaTeX `\ `).
+                tpl(
+                    concat!(
+                        r"\b((?:[Ee]\.g|[Ii]\.e|[Aa]\.m|[Pp]\.m|Mr|Mrs|Ms|Mx|Dr|Prof|St|Rev|Hon|Gen|Capt|Lt|Col|Sgt|Jr|Sr|Mt|Ft",
+                        r"|vs|cf|viz|al|etc|approx|ca|resp|incl|esp|[Ii]nc|[Ll]td|[Cc]o|[Cc]orp|[Bb]ros|[Dd]ept))",
+                        r"\.[ \t]+([\p{Ll}\d(])",
+                    ),
+                    "${1}.\u{E010}${2}",
+                ),
+            ],
         },
     ]
 }
@@ -3083,11 +3342,11 @@ fn repeated_marks_filter(caps: &Captures<'_>) -> String {
     if matches!(&caps[0], "?!" | "!!!") { String::new() } else { caps[0].to_owned() }
 }
 
-/// The byte positions of the brackets that have no partner in the text (ChkTeX 9, 10, 15, 17). A stack of the open
-/// brackets is kept: a closing bracket pops its partner; if its partner lies deeper, the brackets above it were never
-/// closed; if there is no partner at all, it is a solo bracket. Skipped are protected bytes, escaped brackets (`\{`),
-/// smileys («:)», «;-(»), list markers at a line start («1) пункт» never closes an earlier bracket), and solo list
-/// markers after a space («пункты 1) и 2)»).
+/// The byte positions of the brackets that have no partner in the text (ChkTeX Rules 9, 10, 15, 17). A stack of the
+/// open brackets is kept: a closing bracket pops its partner; if its partner lies deeper, the brackets above it were
+/// never closed; if there is no partner at all, it is a solo bracket. Skipped are protected bytes, escaped brackets
+/// (`\{`), smileys («:)», «;-(»), list markers at a line start («1) пункт» never closes an earlier bracket), and solo
+/// list markers after a space («пункты 1) и 2)»).
 fn unmatched_brackets(text: &str, protected: impl Fn(usize) -> bool) -> HashSet<usize> {
     let mut stack: Vec<(usize, char)> = Vec::new();
     let mut lone = HashSet::new();
@@ -3165,7 +3424,7 @@ static ENVIRONMENT_TOKEN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\\\\|\\%|%[^\n]*|\\verb\*?|\\(begin|end)\{([^{}\n]*)\}").expect("valid regex")
 });
 
-/// The byte positions of the `\begin{…}` and `\end{…}` that have no partner (ChkTeX 9, 10, 15, 17), found with a
+/// The byte positions of the `\begin{…}` and `\end{…}` that have no partner (ChkTeX Rules 9, 10, 15, 17), found with a
 /// stack as for brackets. Comments, `\verb|…|`, verbatim environments, and protected bytes are stepped over.
 fn unmatched_environments(text: &str, protected: impl Fn(usize) -> bool) -> HashSet<usize> {
     let mut stack: Vec<(usize, &str)> = Vec::new();
@@ -3301,13 +3560,195 @@ fn display_dollars_resolver() -> ContextualReplacer {
     })
 }
 
+/// Build the contextual replacer for `latex_dotless_accents`: the accent goes over `\i` or `\j` (see the rule for the
+/// groups), unless the command is escaped or stands in a comment, verbatim text, or a formula.
+fn dotless_accent_resolver() -> ContextualReplacer {
+    let mut zones: Option<Vec<std::ops::Range<usize>>> = None;
+    Box::new(move |ctx: &Ctx<'_>, caps: &Captures<'_>| {
+        let m = caps.get(0).expect("group 0 always exists");
+        let zones = zones.get_or_insert_with(|| latex_zones(&LATEX_CODE_ZONES, ctx.text));
+        if escaped(ctx.text, m.start()) || zones.iter().any(|z| z.contains(&m.start())) {
+            return m.as_str().to_owned();
+        }
+        let accent = caps.get(1).or_else(|| caps.get(4)).map_or("", |g| g.as_str());
+        let letter = [2, 3, 5, 6].iter().find_map(|&i| caps.get(i)).map_or("", |g| g.as_str());
+        format!("\\{accent}{{\\{letter}}}")
+    })
+}
+
+/// Font-shape switches after ChkTeX's `Italic` and `NonItalic` lists (`\em` toggles and is handled apart), and the
+/// commands that set the shape of their argument only.
+const ITALIC_SWITCHES: &[&str] = &["it", "itshape", "sl", "slshape"];
+const UPRIGHT_SWITCHES: &[&str] = &["bf", "rm", "sf", "tt", "sc", "upshape", "normalfont"];
+const ITALIC_ARGUMENTS: &[&str] = &["textit", "textsl"];
+const UPRIGHT_ARGUMENTS: &[&str] = &["textup", "textnormal"];
+
+/// The tokens `italic_at` follows: a command (a name of letters or one other character, so that `\{` is no brace)
+/// or a brace.
+static LATEX_SHAPE_TOKEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\\(?:[a-zA-Z]+|.)|[{}]").expect("valid regex"));
+
+/// Whether the text at byte `end` is set in italics, as far as the markup before it shows. A forward scan keeps the
+/// shape of every open group on a stack: a switch changes the shape of its group, a closing brace restores the shape of
+/// the enclosing one, and `\textit{`, `\emph{` (which toggles, like `\em`) set the shape of the group that follows.
+/// Tokens in comments, verbatim text, and formulae (`zones`) are skipped. Environments such as `\begin{itshape}` are
+/// not followed: a correction there may be offered for removal by mistake, and the user keeps it.
+fn italic_at(text: &str, end: usize, zones: &[std::ops::Range<usize>]) -> bool {
+    let mut italic = false;
+    let mut enclosing: Vec<bool> = Vec::new();
+    // The shape that a command with an argument gives to the next group, if the next token opens one.
+    let mut argument: Option<bool> = None;
+    for token in LATEX_SHAPE_TOKEN.find_iter(&text[..end]) {
+        if zones.iter().any(|z| z.contains(&token.start())) {
+            continue;
+        }
+        match token.as_str() {
+            "{" => {
+                enclosing.push(italic);
+                if let Some(shape) = argument.take() {
+                    italic = shape;
+                }
+            }
+            "}" => {
+                italic = enclosing.pop().unwrap_or(false);
+                argument = None;
+            }
+            command => {
+                let name = &command[1..];
+                argument = None;
+                if ITALIC_SWITCHES.contains(&name) {
+                    italic = true;
+                } else if UPRIGHT_SWITCHES.contains(&name) {
+                    italic = false;
+                } else if name == "em" {
+                    italic = !italic;
+                } else if name == "emph" {
+                    argument = Some(!italic);
+                } else if ITALIC_ARGUMENTS.contains(&name) {
+                    argument = Some(true);
+                } else if UPRIGHT_ARGUMENTS.contains(&name) {
+                    argument = Some(false);
+                }
+            }
+        }
+    }
+    italic
+}
+
+/// Build the contextual replacer shared by the four steps of `latex_italic_correction`, which it tells apart by the
+/// named group that matched: `double` (ChkTeX Rule 5) keeps one `\/`; `punct` (ChkTeX Rule 28) drops the `\/` before a
+/// full stop or a comma; `italic` (ChkTeX Rule 6) adds `\/` at the end of an italic group, after its last visible
+/// character, unless it is there already or the group is followed by a full stop, a comma, a brace, a command, or
+/// nothing; `before` (ChkTeX Rule 4) drops a `\/` in upright text. Comments, verbatim text, formulae, and escaped
+/// characters are skipped.
+fn italic_correction_resolver() -> ContextualReplacer {
+    let mut zones: Option<Vec<std::ops::Range<usize>>> = None;
+    Box::new(move |ctx: &Ctx<'_>, caps: &Captures<'_>| {
+        let m = caps.get(0).expect("group 0 always exists");
+        let zones = zones.get_or_insert_with(|| latex_zones(&LATEX_CODE_ZONES, ctx.text));
+        if escaped(ctx.text, m.start()) || zones.iter().any(|z| z.contains(&m.start())) {
+            return m.as_str().to_owned();
+        }
+        if caps.name("double").is_some() {
+            return String::from("\\/");
+        }
+        if let Some(punct) = caps.name("punct") {
+            return punct.as_str().to_owned();
+        }
+        if let Some(group) = caps.name("italic") {
+            let next = ctx.text[m.end()..].chars().next();
+            let content = group.as_str().trim_end();
+            if content.ends_with("\\/") || next.is_none_or(|c| ".,}\\".contains(c)) {
+                return m.as_str().to_owned();
+            }
+            return format!("{content}\\/{}}}", &group.as_str()[content.len()..]);
+        }
+        let before = caps.name("before").map_or("", |g| g.as_str());
+        if italic_at(ctx.text, m.end() - 2, zones) { m.as_str().to_owned() } else { before.to_owned() }
+    })
+}
+
+/// Build the contextual replacer for `latex_triple_quotes`: both ways of parting three TeX quotation characters with a
+/// narrow space, the outer pair first or the inner one, as two variants of one choice.
+fn triple_quotes_resolver() -> ContextualReplacer {
+    let mut zones: Option<Vec<std::ops::Range<usize>>> = None;
+    Box::new(move |ctx: &Ctx<'_>, caps: &Captures<'_>| {
+        let m = caps.get(0).expect("group 0 always exists");
+        let zones = zones.get_or_insert_with(|| latex_zones(&LATEX_CODE_ZONES, ctx.text));
+        if zones.iter().any(|z| z.contains(&m.start())) {
+            return m.as_str().to_owned();
+        }
+        let open = crate::formats::QUOTE_TEX_OPEN;
+        if m.as_str().starts_with(open) {
+            format!("{open}\u{202F}`{VARIANT_SEPARATOR}`\u{202F}{open}")
+        } else {
+            format!("”\u{202F}'{VARIANT_SEPARATOR}'\u{202F}”")
+        }
+    })
+}
+
+/// Between two numbers, a spaced hyphen (one to three) or any dash, spaced or not: the numbers are groups 1 and 2.
+const SPACED_DASH_BETWEEN_NUMBERS: &str = r"(\d)(?:[ \t]+-{1,3}[ \t]+|[ \t]*[–‒—][ \t]*)(\d)";
+
+/// English abbreviations, in lower case, after which a full stop does not end a sentence, or so seldom does that a
+/// missing wide space is the lesser evil: titles before a name, «vs.», «cf.», «et al.», «etc.», company forms. After
+/// the ones that also end sentences («etc.», «Inc.») the space is left single, which is never wrong.
+const ENGLISH_ABBREVIATIONS: &[&str] = &[
+    "mr", "mrs", "ms", "mx", "dr", "prof", "st", "rev", "hon", "gen", "capt", "lt", "col", "sgt", "jr", "sr", "mt", "ft",
+    "vs", "cf", "viz", "al", "etc", "approx", "ca", "resp", "incl", "esp", "inc", "ltd", "co", "corp", "bros", "dept",
+];
+
+/// Whether the word followed by these final marks ends an English sentence: «?» and «!» always do; an ellipsis may
+/// go on («I wonder... Perhaps»); a full stop does unless it follows a single letter (an initial, «U.S.», «e.g.») or
+/// an abbreviation of `ENGLISH_ABBREVIATIONS`.
+fn ends_sentence(word: &str, marks: &str) -> bool {
+    if marks.contains("..") {
+        return false;
+    }
+    if marks != "." {
+        return true;
+    }
+    word.chars().count() > 1 && !ENGLISH_ABBREVIATIONS.contains(&word.to_lowercase().as_str())
+}
+
+/// Whether the text that follows a space begins a sentence: a capital, perhaps after opening quotation marks or
+/// brackets.
+fn starts_sentence(rest: &str) -> bool {
+    let first = rest.chars().find(|&c| !"“‘\"'«([".contains(c) && c != crate::formats::QUOTE_TEX_OPEN);
+    first.is_some_and(char::is_uppercase)
+}
+
+/// Build the contextual replacer for `sentence_spacing`: the spaces between two sentences become one
+/// `formats::SENTENCE_SPACE` (see the rule for the groups).
+fn sentence_space_resolver() -> ContextualReplacer {
+    Box::new(|ctx: &Ctx<'_>, caps: &Captures<'_>| {
+        let m = caps.get(0).expect("group 0 always exists");
+        if !ends_sentence(&caps[1], &caps[2]) || !starts_sentence(&ctx.text[m.end()..]) {
+            return m.as_str().to_owned();
+        }
+        format!("{}{}{}{}", &caps[1], &caps[2], &caps[3], crate::formats::SENTENCE_SPACE)
+    })
+}
+
+/// Build the contextual replacer for `latex_sentence_capital`: `formats::SENTENCE_END_AFTER_CAPITAL` (LaTeX `\@`)
+/// before the final marks of a sentence whose last word ends in a capital (see the rule for the groups).
+fn sentence_capital_resolver() -> ContextualReplacer {
+    Box::new(|ctx: &Ctx<'_>, caps: &Captures<'_>| {
+        let m = caps.get(0).expect("group 0 always exists");
+        let word = &caps[1];
+        if word.chars().count() < 2 || !ends_sentence(word, &caps[2]) || !starts_sentence(&ctx.text[m.end()..]) {
+            return m.as_str().to_owned();
+        }
+        format!("{word}{}{}{}{}", crate::formats::SENTENCE_END_AFTER_CAPITAL, &caps[2], &caps[3], &caps[4])
+    })
+}
+
 /// The scanner of `unclosed_math`, one token at a time: an escape (`\\`, `\$`, `\%`), a comment, verbatim text
 /// (all three stepped over), a math switch (`$$`, `$`, `\(`, `\)`, `\[`, `\]`), or a blank line, which ends any formula.
 static MATH_TOKEN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(r"{LATEX_ESCAPE}|{LATEX_COMMENT}|{}|\$\$|\$|\\[()\[\]]|\n[ \t]*\n", latex_verbatim_pattern())).expect("valid regex")
 });
 
-/// The byte positions of the math switches that break the pairing (ChkTeX 16): an opening switch whose formula is
+/// The byte positions of the math switches that break the pairing (ChkTeX Rule 16): an opening switch whose formula is
 /// still open at a blank line or at the end of the text, a closing switch with no formula to close, and any switch
 /// inside a formula of another kind (`\(` within `$…$`).
 fn unclosed_math(text: &str) -> HashSet<usize> {
@@ -4079,6 +4520,54 @@ mod tests {
             "северо\u{E006}западно\u{E006}восточный, кто\u{E006}то, кто\u{E006}нибудь, из-за, кое-кто, ей-богу, Жан-Жак, \
              чёрно\u{E006}белый, Жан-Жак",
         ),
+        // The English, Latin-script, and LaTeX rules after ChkTeX Rules 4–8, 12, 13, 23, 28, 38.
+        (
+            "latex_dotless_accents",
+            "na\\\"ive, \\^{i}le, \\u i, \\v{j}, na\\\"{\\i}ve, \\\\\"i, $\\\"i$",
+            "na\\\"{\\i}ve, \\^{\\i}le, \\u{\\i}, \\v{\\j}, na\\\"{\\i}ve, \\\\\"i, $\\\"i$",
+        ),
+        (
+            "latex_italic_correction",
+            "{\\it word} and {\\it more\\/}, then \\textit{x}\\/ y and {\\sl a\\/\\/} b, {\\it end}.",
+            "{\\it word\\/} and {\\it more}, then \\textit{x} y and {\\sl a\\/} b, {\\it end}.",
+        ),
+        // Two ways to part the characters: with several alternatives the original stays until the user chooses.
+        ("latex_triple_quotes", "\u{E008}`Yes' he said”'", "\u{E008}`Yes' he said”'"),
+        (
+            "dash_british",
+            "word - word, a -- b --- c, word — word, x—y, pages 5 - 9, end -\nnext",
+            "word\u{A0}– word, a\u{A0}– b\u{A0}– c, word\u{A0}– word, x—y, pages 5–9, end\u{A0}–\nnext",
+        ),
+        (
+            "dash_american",
+            "word - word, a -- b --- c, word – word, x—y, pages 5 - 9, end -\nnext",
+            "word—word, a—b—c, word—word, x—y, pages 5–9, end—\nnext",
+        ),
+        (
+            "nested_quotes_space",
+            "“‘Yes,’ he said” and ‘“No”’ and “the boys’”",
+            "“\u{202F}‘Yes,’ he said” and ‘\u{202F}“No”\u{202F}’ and “the boys’\u{202F}”",
+        ),
+        ("quote_punct_american", "“word”. “a”, 5\". \"b\".", "“word.” “a,” 5\". \"b.\""),
+        ("quote_punct_british", "‘word,’ and “end.”", "‘word’, and “end”."),
+        (
+            "sentence_spacing",
+            "Done.   Next one! “Quoted.” Then Mr. Smith left. J. R. R. Tolkien wrote e.g. Hobbits... Maybe. Etc. etc. \
+             The end. 3 cats.",
+            "Done.\u{E00E}Next one!\u{E00E}“Quoted.”\u{E00E}Then Mr. Smith left.\u{E00E}J. R. R. Tolkien wrote e.g. \
+             Hobbits... Maybe.\u{E00E}Etc. etc. The end. 3 cats.",
+        ),
+        (
+            "latex_sentence_capital",
+            "by NASA. The end of WWII! Then U.S. Army. Fine.",
+            "by NASA\u{E00F}. The end of WWII\u{E00F}! Then U.S. Army. Fine.",
+        ),
+        (
+            "latex_interword_space",
+            "Mr. Smith and Dr. Who, e.g. the cat, see Fig. 3 and pp. 5–7, etc. and so on, vs. them, Mr. and Mrs. Jones.",
+            "Mr.\u{A0}Smith and Dr.\u{A0}Who, e.g.\u{E010}the cat, see Fig.\u{A0}3 and pp.\u{A0}5–7, etc.\u{E010}and so on, \
+             vs.\u{E010}them, Mr.\u{E010}and Mrs.\u{A0}Jones.",
+        ),
     ];
 
     /// Flagging rules: (rule id, text, the flagged fragments in order). The texts include innocent look-alikes that
@@ -4325,8 +4814,8 @@ mod tests {
         assert_eq!(out.marked.export(Format::Latex, Format::Latex), src);
     }
 
-    /// ChkTeX 1: the swallowed space after a command is offered as `{}` or `\ `; silent commands, a line break `\\`
-    /// before a word, comments, verbatim text, and formulae are left alone.
+    /// ChkTeX Rule 1: the swallowed space after a command is offered as `{}` or `\ `; silent commands, a line break
+    /// `\\` before a word, comments, verbatim text, and formulae are left alone.
     #[test]
     fn swallowed_space_after_a_command_is_offered() {
         let rule = rule_by_id("latex_command_space").unwrap();
@@ -4342,7 +4831,8 @@ mod tests {
         );
     }
 
-    /// ChkTeX 16, 24, 42, 45 in a whole LaTeX run, and nothing of the kind for plain text, where the group is inert.
+    /// ChkTeX Rules 16, 24, 42, 45 in a whole LaTeX run, and nothing of the kind for plain text, where the group is
+    /// inert.
     #[test]
     fn latex_syntax_checks_run_on_latex_input_only() {
         let text = "Раздел \\label{s1} и слово \\footnote{сноска}.\n$$x+y$$ и $b";
@@ -4430,6 +4920,50 @@ mod tests {
     }
 
     /// The math switches are paired over the text: kinds must match, and a blank line closes nothing but resets.
+    /// The English rules run on the English page only (the default locale is Russian), follow the chosen variety,
+    /// and write the sentence spaces, `\@`, and `\ ` as each output format wants them; the triple TeX quotes are
+    /// offered both ways (ChkTeX Rules 8, 12, 13, 23, 38).
+    #[test]
+    fn english_rules_follow_the_variety_and_the_output() {
+        use crate::settings::{EnglishVariety, Settings};
+        let typeset = |text: &str, locale: Option<&str>, variety: EnglishVariety, to: Format| {
+            let mut settings =
+                Settings { locale: locale.map(str::to_owned), english_variety: variety, output_format: to, ..Settings::default() };
+            settings.sync_auto_rules();
+            crate::engine::typograph(text, &settings).marked.export(to, Format::Plain)
+        };
+        let text = "He left - quickly. NASA. “Yes”, e.g. the cat.";
+        assert!(!typeset(text, None, EnglishVariety::British, Format::Plain).contains("  "), "English rules on a Russian run");
+        assert_eq!(
+            typeset(text, Some("en"), EnglishVariety::British, Format::Plain),
+            "He left\u{A0}– quickly.  NASA.  “Yes”, e.g. the cat."
+        );
+        assert_eq!(
+            typeset(text, Some("en"), EnglishVariety::American, Format::Plain),
+            "He left—quickly.  NASA.  “Yes,” e.g. the cat."
+        );
+        assert_eq!(
+            typeset(text, Some("en"), EnglishVariety::British, Format::Html),
+            "He left&nbsp;&ndash; quickly.&nbsp; NASA.&nbsp; &ldquo;Yes&rdquo;, e.g. the cat."
+        );
+        // In LaTeX output TeX widens the space itself: `\@` after a capital, `\ ` after an abbreviation instead.
+        let latex = typeset("He left - quickly. NASA. Then e.g. the cat.", Some("en"), EnglishVariety::American, Format::Latex);
+        assert_eq!(latex, "He left---quickly. NASA\\@. Then e.g.\\ the cat.");
+        // The variety greys out the rules of the other one.
+        let mut settings = Settings { locale: Some("en".to_owned()), ..Settings::default() };
+        assert!(settings.suppresses(rule_by_id("dash_american").unwrap()));
+        settings.english_variety = EnglishVariety::American;
+        assert!(settings.suppresses(rule_by_id("quote_punct_british").unwrap()));
+        assert!(!settings.suppresses(rule_by_id("quote_punct_american").unwrap()));
+        // Three TeX quotation characters: both partings are offered, the original kept until the user chooses.
+        let rule = rule_by_id("latex_triple_quotes").unwrap();
+        let mut marked = Marked::new("”'");
+        for step in &rule.steps {
+            marked.propose(step, rule, true);
+        }
+        assert_eq!(marked.choices()[0].variants, ["”'", "”\u{202F}'", "'\u{202F}”"]);
+    }
+
     #[test]
     fn math_switches_are_paired() {
         let lone = |text: &str| {

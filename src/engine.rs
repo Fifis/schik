@@ -1138,7 +1138,7 @@ mod tests {
 
     #[test]
     fn tex_quotes_survive_the_apostrophe_and_become_russian_quotes() {
-        // The bug found against ChkTeX (warnings 32–34): `apostrophe` took the first `'` of `''` for an apostrophe.
+        // The bug found against ChkTeX Rules 32, 33, 34: `apostrophe` took the first `'` of `''` for an apostrophe.
         let mut settings = Settings { input_format: Format::Latex, output_format: Format::Latex, ..Settings::default() };
         settings.sync_auto_rules();
         // Preset 0 converts only: the quotes come back exactly as they were.

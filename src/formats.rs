@@ -82,6 +82,15 @@ pub const WORD_OPEN: char = '\u{E00B}';
 pub const WORD_CLOSE: char = '\u{E00C}';
 /// A hyphen at which the line must not break: LaTeX `"~` (babel-russian), a plain hyphen elsewhere.
 pub const HYPHEN_HARD: char = '\u{E00D}';
+/// The space between two English sentences: two spaces in plain text and Markdown, a no-break space and a space in
+/// HTML (where two spaces would collapse into one), one space in LaTeX, which widens it by itself.
+pub const SENTENCE_SPACE: char = '\u{E00E}';
+/// LaTeX `\@` before a full stop that ends a sentence after a capital («NASA\@.»), which TeX would otherwise take for
+/// an abbreviation and follow with an ordinary space; nothing in the other formats.
+pub const SENTENCE_END_AFTER_CAPITAL: char = '\u{E00F}';
+/// An ordinary space after an abbreviation inside a sentence («e.g.\ the»): LaTeX `\ `, which keeps TeX from
+/// widening it as a space between sentences; a plain space elsewhere.
+pub const INTERWORD_SPACE: char = '\u{E010}';
 
 /// A semantic marker in each output format: its plain-text form, its LaTeX form, and its HTML form, where `None`
 /// means «the plain form, entity-encoded». `None` for ordinary characters.
@@ -101,6 +110,9 @@ const fn semantic(ch: char) -> Option<(&'static str, &'static str, Option<&'stat
         WORD_OPEN => Some(("", "", Some("<nobr>"))),
         WORD_CLOSE => Some(("", "", Some("</nobr>"))),
         HYPHEN_HARD => Some(("-", "\"~", None)),
+        SENTENCE_SPACE => Some(("  ", " ", Some("&nbsp; "))),
+        SENTENCE_END_AFTER_CAPITAL => Some(("", "\\@", None)),
+        INTERWORD_SPACE => Some((" ", "\\ ", None)),
         _ => None,
     }
 }
@@ -175,8 +187,15 @@ pub fn export(text: &str, to: Format, from: Format) -> String {
             continue;
         }
         // A combining stress mark follows its vowel; LaTeX wants the accent command around the vowel: «о́» → `\'{о}`.
+        // ChkTeX Rule 7: an accent over a Latin «i» or «j» goes over the dotless `\i` or `\j`, «í» → `\'{\i}`, or the
+        // OT1 fonts print the dot under the accent.
         if ch == '\u{301}' && to == Format::Latex {
-            let vowel = out.pop().map(String::from).unwrap_or_default();
+            let vowel = match out.pop() {
+                Some('i') => String::from("\\i"),
+                Some('j') => String::from("\\j"),
+                Some(other) => String::from(other),
+                None => String::new(),
+            };
             out.push_str(&format!("\\'{{{vowel}}}"));
             continue;
         }
@@ -673,6 +692,20 @@ mod tests {
             "&nbsp;&mdash; &mdash;&nbsp;&mdash;...?..!..-&lt;...&gt;"
         );
         assert_eq!(export("a\u{2011}b\u{2009}c", Format::Latex, Format::Latex), "a\"~b\\,c");
+    }
+
+    /// The English sentence markers (ChkTeX Rules 12, 13): two spaces between sentences outside LaTeX, which spaces
+    /// them itself; `\@` after a capital and `\ ` after an abbreviation in LaTeX only. An accent over a Latin «i» goes
+    /// over the dotless `\i` (ChkTeX Rule 7); a Cyrillic stressed vowel keeps its letter.
+    #[test]
+    fn english_sentence_markers_and_dotless_accents_expand_per_format() {
+        let text = format!("Go.{SENTENCE_SPACE}NASA{SENTENCE_END_AFTER_CAPITAL}.{SENTENCE_SPACE}See e.g.{INTERWORD_SPACE}this.");
+        assert_eq!(export(&text, Format::Plain, Format::Plain), "Go.  NASA.  See e.g. this.");
+        assert_eq!(export(&text, Format::Markdown, Format::Markdown), "Go.  NASA.  See e.g. this.");
+        assert_eq!(export(&text, Format::Html, Format::Plain), "Go.&nbsp; NASA.&nbsp; See e.g. this.");
+        assert_eq!(export(&text, Format::Latex, Format::Plain), "Go. NASA\\@. See e.g.\\ this.");
+        assert_eq!(export("Mari\u{301}a, j\u{301}, мо\u{301}ре", Format::Latex, Format::Plain), "Mar\\'{\\i}a, \\'{\\j}, м\\'{о}ре");
+        assert_eq!(import("Mar\\'ia", Format::Latex).0, "Mari\u{301}a");
     }
 
     #[test]

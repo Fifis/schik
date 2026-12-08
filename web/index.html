@@ -108,6 +108,12 @@
       <h2 id="options-heading">{{options}}</h2>
       <div class="settings-grid">
         <div class="settings-left">
+          <!-- British or American conventions for the English rules; shown on the English page only (style.css). -->
+          <div class="english-variety">
+            <h3>{{variety.heading}}</h3>
+            <label class="block"><input type="radio" name="english-variety" value="british" checked> {{variety.british}}</label>
+            <label class="block"><input type="radio" name="english-variety" value="american"> {{variety.american}}</label>
+          </div>
           <h3>{{presets.heading}}</h3>
           <div id="presets" class="presets"></div>
           <h3>{{ambiguity.heading}}</h3>

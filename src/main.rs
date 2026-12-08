@@ -2,7 +2,8 @@
 //!
 //! * In the browser (wasm32) it merely starts the page: Trunk's generated loader calls `main` once the module is ready.
 //! * Natively it is a small command-line filter, convenient for checking the rules on `before`/`after` files:
-//!   `cargo run -- --preset proof --from plain --to plain < before.txt > after.txt`.
+//!   `cargo run -- --preset proof --from plain --to plain < before.txt > after.txt`; English texts add
+//!   `--lang en --variety british` (or `american`).
 
 #[cfg(target_arch = "wasm32")]
 fn main() {
@@ -13,7 +14,7 @@ fn main() {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> std::io::Result<()> {
-    use schik_wasm::{engine, rules::PRESETS, settings::Settings};
+    use schik_wasm::{engine, rules::PRESETS, settings::{EnglishVariety, Settings}};
     use std::io::{Read, Write};
 
     // Parse `--key value` pairs; anything unknown is reported but does not stop the run.
@@ -27,6 +28,10 @@ fn main() -> std::io::Result<()> {
             "--to" => settings.output_format = value.parse().unwrap_or_default(),
             // What to do with a LaTeX preamble: keep, add, minimal, or remove (see `formats::Preamble`).
             "--preamble" => settings.latex_preamble = value.parse().unwrap_or_default(),
+            // The language of the text, as a page locale: ru (the default), uk, en, fr, or int (see `rules::Scope`).
+            "--lang" => settings.locale = Some(value),
+            // British or American conventions for the English rules (see `settings::EnglishVariety`).
+            "--variety" => settings.english_variety = EnglishVariety::parse(&value).unwrap_or_default(),
             other => eprintln!("Неизвестный аргумент или предустановка: {other} {value}"),
         }
     }

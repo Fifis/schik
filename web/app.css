@@ -86,3 +86,6 @@ button.active { outline: 2px solid var(--accent); }
 @media (max-width: 48rem) {
   .settings-grid { grid-template-columns: 1fr; }
 }
+
+/* The variety of English (British or American) concerns the English rules only: the other pages hide it. */
+html:not([data-locale="en"]) .english-variety { display: none; }
