@@ -7,7 +7,7 @@
   <meta name="description" content="{{description}}">
   {{@head}}
   <!-- This is the template of the language pages: after the build, tools/shared/localise.py (run by the build-stamp
-       hook) writes schik-<locale>.html from it, filling each placeholder from web/shared/i18n/ and web/i18n/, and
+       hook) writes schik-<locale>.html from it, filling each placeholder from web/i18n/<locale>.json, and
        turns index.html into the International page. See reconciler/UNIFY.md §5.2–5.3.
        Trunk directives: compile the Rust binary to WebAssembly (shrunk by wasm-opt in release builds),
        bundle the shared theme of the triad, the application stylesheet, and the favicon, and copy the shared Apache settings for

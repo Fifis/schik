@@ -1,8 +1,9 @@
 {
+"locale.name": "International",
 "text.lang": "",
 "title": "SchiK — online typographer: spaces, dashes, and signs in any language",
-"description": "The language-neutral rules of a Russian typographer, for texts in any language: superfluous spaces, en dashes in ranges, minus and multiplication signs, symbols, and checks of brackets and repeated words. Plain text, Markdown, HTML, and LaTeX; runs in your browser.",
-"tagline": "typographic rules for any language",
+"description": "The language-neutral rules of a Russian typographer, for texts in any language: superfluous spaces, en dashes in ranges, minus and multiplication signs, symbols, and checks of brackets and repeated words. Supports plain text, Markdown, HTML, and LaTeX; runs in your browser.",
+"tagline": "typographic improvements for texts in any language",
 "about.1": "SchiK corrects the commonest typesetting errors. On this page it offers only the rules that suit texts in any language: superfluous spaces are removed, ranges such as 1991–1999 receive an en dash, 3x4 and (c) become 3 × 4 and ©, a hyphen before a number can become a minus sign, and unpaired brackets and repeated words can be pointed out. The Russian rules for quotation marks, dashes, and non-breaking spaces are on the Russian page.",
 "about.2": "Text can be read and written as plain text, Markdown, HTML, or LaTeX, with formulae, commands, and markup protected. The rules are arranged in groups and six presets, from bare format conversion to strict proofreading. Ambiguous places are highlighted, and you decide each of them."
 }

@@ -2,7 +2,7 @@
 //! build stamp. The same checks exist in the three applications (reflower, Schik, Ёпрст); only the footer text and the
 //! list of copied files differ. They read the source files, so they run natively without a browser or a build.
 //!
-//! web/index.html is a template whose text comes from the language catalogues (web/shared/i18n/, web/i18n/); the
+//! web/index.html is a template whose text comes from the language catalogues (web/i18n/<locale>.json); the
 //! build's tools/shared/localise.py writes one page per locale from it. The checks below read the template as the
 //! Russian page renders it, and check that the four catalogues agree.
 
@@ -10,10 +10,12 @@ use schik_wasm::{engine, formats::Format, settings::Settings};
 use std::{collections::BTreeMap, fs, path::Path};
 
 /// The footer of the Russian page before the build hook runs: tags removed and white space collapsed.
-const FOOTER: &str = concat!(
-    "Typographer ‘SchiK’ (типограф «ШиК») · © 2013–2026 Андрей Викторович Костырка, Анатолий Евгеньевич Ширыкалов · ",
-    "Распространяется на условиях лицензии EUPL-1.2 · сборка",
-);
+/// The names written into the template itself are fixed; the rest comes from the catalogue.
+fn footer() -> String {
+    let (author, coauthor) = (russian("footer.author"), russian("footer.coauthor"));
+    let (licence, build) = (russian("footer.licence"), russian("footer.build"));
+    format!("Typographer ‘SchiK’ (типограф «ШиК») · © 2013–2026 {author}, {coauthor} · {licence} EUPL-1.2 · {build}")
+}
 
 /// Interface locales as web/i18n/site.json lists them; the checks read the Russian page, the first.
 const LOCALES: &[&str] = &["ru", "uk", "en", "fr"];
@@ -25,19 +27,24 @@ const EUPL_LINK: &str =
 /// Files that the page fetches or imports at run time and that Trunk must therefore copy into dist/.
 const COPIED: &[&str] = &["shared/i18n.js", "static/test.txt", "static/test.tex", "static/test.html"];
 
-/// The label of the Process button, after its play icon.
-const PROCESS_LABEL: &str = "Оттипографить";
 
 fn read(relative: &str) -> String {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     fs::read_to_string(root.join(relative)).unwrap_or_else(|error| panic!("{relative}: {error}"))
 }
 
-/// The shared and the application catalogue of one locale, merged. Every key stands on a line of its own with its
-/// value, so the files are read line by line; a plural object is kept as its JSON text.
+/// A Russian catalogue string as the page shows it, HTML-escaped. The checks take the wording from the catalogue
+/// rather than repeating it, so that the owner can reword any string without touching the tests.
+fn russian(key: &str) -> String {
+    let value = catalogue(LOCALES[0]).remove(key).unwrap_or_else(|| panic!("web/i18n/ru.json has no {key}"));
+    value.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+/// The catalogue of one locale (the keys common to the triad, then the application's). Every key stands on a line
+/// of its own with its value, so the file is read line by line; a plural object is kept as its JSON text.
 fn catalogue(locale: &str) -> BTreeMap<String, String> {
     let mut entries = BTreeMap::new();
-    for path in [format!("web/shared/i18n/{locale}.json"), format!("web/i18n/{locale}.json")] {
+    for path in [format!("web/i18n/{locale}.json")] {
         for line in read(&path).lines() {
             let Some(rest) = line.strip_prefix('"') else { continue };
             let (key, value) = rest.split_once("\": ").unwrap_or_else(|| panic!("{path}: malformed line {line}"));
@@ -128,7 +135,7 @@ fn the_four_catalogues_agree_and_the_template_has_every_generated_slot() {
     }
     // The International page (index.html) takes the English catalogue; an int.json may only override its keys.
     let english = catalogue("en");
-    for path in ["web/shared/i18n/int.json", "web/i18n/int.json"] {
+    for path in ["web/i18n/int.json"] {
         if !Path::new(env!("CARGO_MANIFEST_DIR")).join(path).exists() {
             continue;
         }
@@ -177,7 +184,7 @@ fn trunk_builds_the_page_with_pinned_tools_and_the_build_stamp() {
 #[test]
 fn shared_files_are_present_and_used_in_order() {
     let shared_files = [
-        "web/shared/triad.css", "web/shared/.htaccess", "web/shared/i18n/ru.json", "tools/shared/stamp-build.sh",
+        "web/shared/triad.css", "web/shared/.htaccess", "web/shared/i18n.js", "tools/shared/stamp-build.sh",
         "tools/shared/localise.py", "tools/shared/deploy-common.sh",
     ];
     for shared in shared_files {
@@ -205,7 +212,7 @@ fn every_runtime_file_is_copied_by_trunk() {
 #[test]
 fn footer_states_copyright_licence_and_build() {
     let page = page();
-    assert_eq!(visible_text(&page, "footer"), FOOTER);
+    assert_eq!(visible_text(&page, "footer"), footer());
     assert!(page.contains(EUPL_LINK), "the licence name is not linked to the EUPL site");
     // The build hook replaces the contents of exactly this element, keeping the label's placeholder.
     let template = read("web/index.html");
@@ -260,10 +267,13 @@ fn page_follows_the_shared_skeleton() {
 
     // Pane headers: the label on the left, the button on the right; copying has the two-rectangle icon.
     let input_header = slice(&page, r#"class="pane pane-input""#, "</div>");
-    assert!(input_header.contains("Исходный текст") && input_header.contains("Пробный текст</button>"));
+    let (input_label, sample) = (russian("pane.input"), russian("sample"));
+    assert!(input_header.contains(&input_label) && input_header.contains(&format!("{sample}</button>")));
     let output_header = slice(&page, r#"class="pane pane-output""#, "</div>");
-    assert!(output_header.contains("<span>Результат</span>"), "no «Результат» label");
-    assert!(output_header.contains(r#"<svg class="icon""#) && output_header.contains("</svg> Копировать</button>"));
+    let (output_label, copy) = (russian("pane.output"), russian("copy"));
+    assert!(output_header.contains(&format!("<span>{output_label}</span>")), "no «{output_label}» label");
+    let copy_button = format!("</svg> {copy}</button>");
+    assert!(output_header.contains(r#"<svg class="icon""#) && output_header.contains(&copy_button));
 
     // Under each field four format radios in the order plain, Markdown, HTML, LaTeX, all of them available.
     assert_eq!(page.matches(r#"<fieldset class="formats">"#).count(), 2, "a pane lacks its format radios");
@@ -285,13 +295,16 @@ fn page_follows_the_shared_skeleton() {
     let process_rule = slice(&theme, "\n.process {", "}");
     assert!(process_rule.contains("background: var(--accent);"), "the Process button does not take the accent");
     assert!(process.contains(r#"<svg class="icon""#), "the Process button has no icon");
-    assert!(process.ends_with(&format!("</svg> {PROCESS_LABEL}")), "the Process button is not «{PROCESS_LABEL}»");
+    let label = russian("msg.process");
+    assert!(process.ends_with(&format!("</svg> {label}")), "the Process button is not «{label}»");
 
     // Options are always in view: no folding element and no drop-down list among them; no separate status line.
     let options = slice(&page, r#"class="options""#, r#"class="console""#);
     assert!(!options.contains("<details") && !options.contains("<select"), "the options hide behind a menu");
     assert!(!page.contains("<details") && !page.contains(r#"id="status""#), "a folding block or status line remains");
-    assert!(slice(&page, r#"class="console""#, "</section>").contains("Журнал"), "the journal is not titled «Журнал»");
+    let journal = russian("console");
+    let console = slice(&page, r#"class="console""#, "</section>");
+    assert!(console.contains(&journal), "the journal is not titled «{journal}»");
 }
 
 /// The example of the about section is exactly what ШиК makes of it on that page, with the default preset and only
@@ -312,10 +325,10 @@ fn each_page_example_is_what_schik_produces_there() {
     assert!(wrong.is_empty(), "examples differ from what ШиК produces:\n{}", wrong.join("\n"));
 }
 
-/// The International page's catalogue: the English one with the overrides of the shared and the application int.json.
+/// The International page's catalogue: the English one with the overrides of web/i18n/int.json.
 fn international_catalogue() -> BTreeMap<String, String> {
     let mut table = catalogue("en");
-    for path in ["web/shared/i18n/int.json", "web/i18n/int.json"] {
+    for path in ["web/i18n/int.json"] {
         for line in read(path).lines() {
             let Some(rest) = line.strip_prefix('"') else { continue };
             let (key, value) = rest.split_once("\": ").unwrap_or_else(|| panic!("{path}: malformed line {line}"));

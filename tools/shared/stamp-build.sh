@@ -1,6 +1,7 @@
 #!/bin/sh
 # Trunk post-build hook: writes the build stamp into the footer of the staged index.html, then generates the language
 # pages and the neutral entry from it with localise.py.
+# Stops first if a JSON file of the application still holds an unreviewed «!TODO: » string.
 # Synchronised from reconciler/shared/ by sync-shared.sh: edit it there, not in an application's tools/shared/.
 #
 # Trunk.toml runs it from the application's root folder, where Cargo.toml and .git lie:
@@ -10,6 +11,13 @@
 # uncommitted changes, followed by «{{footer.debug}}» for debug builds (`trunk serve`, `trunk build` without --release).
 # The two placeholders are then filled in each page's language by localise.py.
 set -eu
+
+# Unreviewed interface text: a catalogue value that begins with «!TODO: » was written for the owner to read and has
+# not yet been approved, so no page is built from it. ripgrep honours .gitignore and therefore skips target/ and dist/.
+if rg --files-with-matches --fixed-strings --glob '*.json' '!TODO: ' .; then
+  echo "stamp-build: the files above contain unreviewed strings marked «!TODO: »; review them, remove the marker" >&2
+  exit 1
+fi
 
 html="$TRUNK_STAGING_DIR/index.html"
 

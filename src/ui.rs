@@ -95,7 +95,7 @@ fn log(message: &str) {
 // ── Interface messages ───────────────────────────────────────────────────────────────────────────────────────────
 
 thread_local! {
-    /// The runtime catalogue of the page's language: the `msg.*` keys of web/shared/i18n/ and web/i18n/<locale>.json,
+    /// The runtime catalogue of the page's language: the `msg.*` keys of web/i18n/<locale>.json,
     /// which tools/shared/localise.py embeds as `<script type="application/json" id="messages">` (UNIFY §5.3). Read
     /// once; a page without it (or with a malformed one) shows the keys themselves rather than failing.
     static MESSAGES: serde_json::Map<String, serde_json::Value> = doc()

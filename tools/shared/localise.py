@@ -16,14 +16,14 @@ and writes into the same staging folder:
 
 Inputs, all UTF-8 JSON:
   web/i18n/site.json            {"slug", "base" (absolute address ending in /), "locales", "default"}
-  web/shared/i18n/<locale>.json  keys shared by the triad (pane labels, footer, locale names)
-  web/i18n/<locale>.json         the application's keys; none may repeat a shared key
-  web/shared/i18n/int.json, web/i18n/int.json (optional)
-                                 overrides of the English catalogue for the International page (its locale name)
+  web/i18n/<locale>.json        the application's catalogue: the keys common to the triad (pane labels, footer, locale
+                                names), kept identical in the three applications, followed by its own keys
+  web/i18n/int.json (optional)  overrides of the English catalogue for the International page (its locale name)
 
-Catalogues are flat objects, one key per line. A value is a string, or, for runtime messages only, an object of
-plural forms ("one", "few", "many", "other") chosen by Intl.PluralRules in shared/i18n.js. Keys beginning with
-"msg." are runtime messages: they are embedded, without the prefix, as <script type="application/json" id="messages">.
+Catalogues are flat objects, one key per line; a key may not occur twice. A value is a string, or, for runtime
+messages only, an object of plural forms ("one", "few", "many", "other") chosen by Intl.PluralRules in shared/i18n.js.
+Keys beginning with "msg." are runtime messages: they are embedded, without the prefix, as
+<script type="application/json" id="messages">.
 
 Placeholders in the template:
   {{key}}        the catalogue string, HTML-escaped (valid in element content and in attribute values)
@@ -143,19 +143,13 @@ def page_href(site, locale):
 # ── Catalogues ───────────────────────────────────────────────────────────────────────────────────────────────────
 
 def load_catalogues(site):
-    """Merge the shared and the application catalogue of each locale; fill gaps from the default locale."""
+    """Read the catalogue of each locale; fill gaps from the default locale."""
     tables = {}
     for locale in site["locales"]:
-        table = {}
-        for folder in ("web/shared/i18n", "web/i18n"):
-            path = Path(folder) / f"{locale}.json"
-            if not path.exists():
-                continue
-            for key, value in json.loads(path.read_text("utf-8")).items():
-                if key in table:
-                    raise BuildError(f"{path}: key {key} is already defined in the shared catalogue")
-                check_value(path, key, value)
-                table[key] = value
+        path = Path("web/i18n") / f"{locale}.json"
+        table = read_catalogue(path) if path.exists() else {}
+        for key, value in table.items():
+            check_value(path, key, value)
         tables[locale] = table
 
     default = tables[site["default"]]
@@ -168,21 +162,32 @@ def load_catalogues(site):
             print(f"localise: {locale} falls back to {site['default']} for {', '.join(missing)}", file=sys.stderr)
         tables[locale] = {**default, **table}
 
-    # The International page: the English catalogue with the few overrides of int.json, shared and the application's.
+    # The International page: the English catalogue with the few overrides of int.json.
     if INTERNATIONAL_LANGUAGE not in tables:
         raise BuildError(f"the International page needs the locale {INTERNATIONAL_LANGUAGE} in web/i18n/site.json")
     international = dict(tables[INTERNATIONAL_LANGUAGE])
-    for folder in ("web/shared/i18n", "web/i18n"):
-        path = Path(folder) / f"{INTERNATIONAL}.json"
-        if not path.exists():
-            continue
-        for key, value in json.loads(path.read_text("utf-8")).items():
-            if key not in default:
-                raise BuildError(f"{path}: {key} overrides no key of the default locale {site['default']}")
-            check_value(path, key, value)
-            international[key] = value
+    path = Path("web/i18n") / f"{INTERNATIONAL}.json"
+    overrides = read_catalogue(path) if path.exists() else {}
+    for key, value in overrides.items():
+        if key not in default:
+            raise BuildError(f"{path}: {key} overrides no key of the default locale {site['default']}")
+        check_value(path, key, value)
+        international[key] = value
     tables[INTERNATIONAL] = international
     return tables
+
+
+def read_catalogue(path):
+    """A catalogue as a dictionary; a key written twice fails the build rather than silently keeping the later value
+    (the common keys and the application's own share one file)."""
+    def reject_repeated_keys(pairs):
+        table = {}
+        for key, value in pairs:
+            if key in table:
+                raise BuildError(f"{path}: key {key} occurs twice")
+            table[key] = value
+        return table
+    return json.loads(path.read_text("utf-8"), object_pairs_hook=reject_repeated_keys)
 
 
 def check_value(path, key, value):
