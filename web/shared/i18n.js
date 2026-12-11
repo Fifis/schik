@@ -49,8 +49,10 @@ const YEAR_IN_SECONDS = 365 * 24 * 60 * 60;
  * Wire the language links of nav.locales. A click remembers the explicit choice (data-locale: ru, uk, en, fr, or int
  * for the International page) in the cookie `lang`, which the .htaccess of the bare address reads, for the folder
  * above the application (/tools/), so that the three tools share it; and it keeps the input text in sessionStorage,
- * inside this browser tab, so that switching language does not lose it. On load, a carried text is restored once
- * into `input` and removed from the store. The output is not carried: the new page awaits Process.
+ * inside this browser tab, so that switching language does not lose it. Only a text the reader has changed is kept:
+ * each page writes its own sample into `input` (its defaultValue), and an untouched sample must give way to the next
+ * page's. On load, a carried text is restored once into `input` and removed from the store. The output is not
+ * carried: the new page awaits Process.
  */
 export function connectLocaleLinks(input) {
   const carried = sessionStorage.getItem(CARRIED_INPUT);
@@ -65,7 +67,8 @@ export function connectLocaleLinks(input) {
     link.addEventListener('click', () => {
       document.cookie = `lang=${link.dataset.locale}; path=${parent}; max-age=${YEAR_IN_SECONDS}; SameSite=Lax`;
       try {
-        if (input.value !== '') sessionStorage.setItem(CARRIED_INPUT, input.value);
+        const edited = input.value !== '' && input.value !== input.defaultValue;
+        if (edited) sessionStorage.setItem(CARRIED_INPUT, input.value);
       } catch {
         // A full or disabled store loses only the carried text; the link is followed as usual.
       }

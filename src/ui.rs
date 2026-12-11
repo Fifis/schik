@@ -396,13 +396,42 @@ fn process_clicked() {
 
         st.last = Some(LastRun { marked: outcome.marked, input_format: st.settings.input_format, key, text_key });
         render_output(st);
+        note_undefined_macros(st);
         clear_stale();
     });
 }
 
+/// Say in the journal which custom macros (`\\ldotst`, `\\skipped`, …) the LaTeX output uses without the chosen
+/// preamble defining them (`Marked::undefined_macros`); such an output does not compile as it stands. Said after
+/// each run and each change of the preamble, not at every re-rendering.
+fn note_undefined_macros(st: &State) {
+    let Some(last) = &st.last else { return };
+    let names = last.marked.undefined_macros(read_format("output-format"), last.input_format);
+    if !names.is_empty() {
+        let list: Vec<String> = names.iter().map(|name| format!("\\{name}")).collect();
+        log(&msg("undefined-macros", &[("macros", &list.join(", "))]));
+    }
+}
+
+/// A change of the input or output format processes the text at once, unlike every other control (decision D5 of the
+/// triad): the journal names the reason, if there is one to give, then the run follows as if «Оттипографить» had been
+/// pressed, keeping the decisions already made. An empty input is left alone. Must not be called while `STATE` is
+/// borrowed.
+fn reprocess_after(reason: Option<&str>) {
+    let input = by_id("input").dyn_into::<HtmlTextAreaElement>().expect("#input is a textarea").value();
+    if input.is_empty() {
+        return;
+    }
+    if let Some(reason) = reason {
+        log(reason);
+    }
+    process_clicked();
+}
+
 /// Mark the output as out of date: the input or a processing option changed after the last run. Nothing is computed
-/// (the triad processes only on «Оттипографить» or Ctrl+Enter); the pane is dimmed until the next run, and the journal
-/// says so once per change from current to stale. Must not be called while `STATE` is borrowed.
+/// (apart from a change of format, see `reprocess_after`, the triad processes only on «Оттипографить» or Ctrl+Enter);
+/// the pane is dimmed until the next run, and the journal says so once per change from current to stale. Must not be
+/// called while `STATE` is borrowed.
 fn mark_stale(reason: &str) {
     let has_result = STATE.with_borrow(|st| st.last.is_some());
     let classes = by_id("output").class_list();
@@ -704,13 +733,13 @@ pub fn start() {
                 let key = if st.settings.is_enabled("protect_babel_quotes") { "babel-on" } else { "babel-off" };
                 log(&msg(key, &[("format", st.settings.input_format.as_str())]));
             });
-            mark_stale(&msg("reason.input-format", &[]));
+            reprocess_after(Some(&msg("reason.input-format", &[])));
         });
     }
 
     // Changing the output format re-renders the last result at once. If it also switches the automatic rules (the
-    // LaTeX group for LaTeX output), the result no longer matches the settings: it is marked stale, and the next run
-    // applies the rules, keeping the decisions already made (decision D5 of the triad; formerly it re-processed).
+    // LaTeX group for LaTeX output), or if nothing has been processed yet, the text is processed, keeping the
+    // decisions already made (decision D5 of the triad).
     for radio in select_all("input[name='output-format']") {
         on(&radio, "change", |_| {
             let rules_switched = STATE.with_borrow_mut(|st| {
@@ -721,8 +750,11 @@ pub fn start() {
                 render_output(st);
                 st.settings.to_json() != before
             });
+            let has_result = STATE.with_borrow(|st| st.last.is_some());
             if rules_switched {
-                mark_stale(&msg("reason.output-format", &[]));
+                reprocess_after(Some(&msg("reason.output-format", &[])));
+            } else if !has_result {
+                reprocess_after(None);
             }
         });
     }
@@ -751,6 +783,7 @@ pub fn start() {
             }
             render_output(st);
             log(&msg("preamble", &[("preamble", st.settings.latex_preamble.as_str())]));
+            note_undefined_macros(st);
         });
     });
 

@@ -93,6 +93,7 @@
 "msg.babel-on": "Input format: {format}; protection of babel macros on.",
 "msg.babel-off": "Input format: {format}; protection of babel macros off.",
 "msg.preamble": "LaTeX preamble: {preamble}.",
+"msg.undefined-macros": "The result uses {macros}, which the LaTeX preamble does not define: choose the preamble ‘add (full)’ or ‘replace with a minimal one’, or define them in your own.",
 "msg.preset": "Preset ‘{preset}’ selected.",
 "about.1": "SchiK is a typographer for English texts: it corrects common typesetting errors, even in the most horrendous texts typed by a gormless secretary on a smartphone screen. Superfluous spaces are removed, missing ones are added, ‘proper “quotation marks”’ are set, ranges such as 1991–1999 receive an en dash, 3x4 and (c) become 3 × 4 and ©, a hyphen before a number can become a minus sign, and unpaired brackets and repeated words can be pointed out.",
 "about.2": "Text can be read and written as plain text, Markdown, HTML, or LaTeX, with formulae, commands, and markup protected. More than 150 rules are arranged in groups and six presets, from bare format conversion to strict proofreading. Ambiguous places are highlighted, and you decide each of them.",

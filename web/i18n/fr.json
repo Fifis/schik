@@ -93,6 +93,7 @@
 "msg.babel-on": "Format d’entrée : {format} ; protection des macros babel activée.",
 "msg.babel-off": "Format d’entrée : {format} ; protection des macros babel désactivée.",
 "msg.preamble": "Préambule LaTeX : {preamble}.",
+"msg.undefined-macros": "Le résultat utilise {macros}, que le préambule LaTeX ne définit pas : choisissez le préambule « ajouter (complet) » ou « remplacer par un minimal », ou définissez-les dans le vôtre.",
 "msg.preset": "Préréglage « {preset} » choisi.",
 "about.1": "SchiK est un correcteur typographique pour les textes français : il corrige les fautes de composition les plus fréquentes, même dans les textes les plus affreux, tapés par une secrétaire écervelée sur l’écran d’un smartphone. Pour l’instant, il applique les règles valables pour toutes les langues : les espaces superflues disparaissent, les intervalles comme 1991–1999 reçoivent un tiret demi-cadratin, 3x4 et (c) deviennent 3 × 4 et ©, un trait d’union devant un nombre peut devenir un signe moins, et les parenthèses orphelines et les mots répétés peuvent être signalés. Les règles propres au français, comme les guillemets et les espaces fines devant la ponctuation haute, sont en préparation.",
 "about.2": "Le texte peut être lu et produit en texte brut, en Markdown, en HTML ou en LaTeX, les formules, commandes et balises restant protégées. Les règles sont réparties en groupes et en six préréglages, de la simple conversion de format à la correction stricte. Les cas ambigus sont mis en évidence, et c’est vous qui décidez.",

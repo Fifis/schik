@@ -118,6 +118,27 @@ pub struct Marked {
 /// A whole web address, for recognising the protected runs that `url_links` wraps.
 static URL_WHOLE: std::sync::LazyLock<regex::Regex> =
     std::sync::LazyLock::new(|| regex::Regex::new(&format!("^(?:{URL_PATTERN})$")).expect("valid regex"));
+/// The custom macros of the LaTeX output, defined by `formats::ellipsis_macros!` in the full and minimal preambles.
+const CUSTOM_MACROS: [&str; 4] = ["ldotst", "ldotsq", "ldotse", "skipped"];
+/// A use of one of them (group 1), not followed by another letter: `\ldotst{}`, but not `\ldotstx`.
+static MACRO_USE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"\\(ldotst|ldotsq|ldotse|skipped)(?:[^A-Za-z@]|$)").expect("valid regex")
+});
+/// A definition of one of them (group 1): `\newcommand{\ldotst}`, `\providecommand\skipped`, `\def\ldotse`, and the
+/// starred and robust relatives.
+static MACRO_DEFINITION: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(concat!(
+        r"\\(?:newcommand|renewcommand|providecommand|DeclareRobustCommand|def)\*?\s*\{?\s*",
+        r"\\(ldotst|ldotsq|ldotse|skipped)(?:[^A-Za-z@]|$)"
+    ))
+    .expect("valid regex")
+});
+/// A web address anywhere in a run: an ellipsis inside an address is part of it (see `spell_out_ellipses`).
+static URL_ANY: std::sync::LazyLock<regex::Regex> =
+    std::sync::LazyLock::new(|| regex::Regex::new(URL_PATTERN).expect("valid regex"));
+/// An ellipsis written as an HTML entity, `&hellip;`, `&#8230;`, or `&#x2026;`, which a browser shows as «…».
+static ELLIPSIS_ENTITY: std::sync::LazyLock<regex::Regex> =
+    std::sync::LazyLock::new(|| regex::Regex::new(r"&(?:hellip|#0*8230|#[xX]0*2026);").expect("valid regex"));
 
 impl Marked {
     /// Wrap pristine text: every byte is marked as unchanged.
@@ -487,6 +508,12 @@ impl Marked {
             } else {
                 (self.export_run(mark, run, to, from), FragmentEnd::Text)
             };
+            // By the owner's rule, «…» reaches no output but LaTeX: `formats::export` writes it as three full stops,
+            // and this catches what it does not see, protected text copied as it is (Markdown code, HTML attributes,
+            // scripts, `<pre>` and `<code>`, also when HTML is stripped to plain text).
+            if to != Format::Latex {
+                text = spell_out_ellipses(&text, to == Format::Html);
+            }
             if drop_gt && let Some(rest) = text.strip_prefix('>') {
                 text = rest.to_owned();
             }
@@ -508,6 +535,32 @@ impl Marked {
         let (head, tail) = self.latex_frame(to);
         let body: String = self.exported_runs(to, from).into_iter().map(|(_, text)| text).collect();
         format!("{head}{body}{tail}")
+    }
+
+    /// The custom macros of ШиК (`\ldotst`, `\ldotsq`, `\ldotse`, `\skipped`) that the body of the LaTeX output
+    /// uses, whether ШиК wrote them or the author did, but whose definition is in neither the preamble nor the ending
+    /// put around it (see `Preamble`): such an output does not compile until the macros are defined. A name inside
+    /// verbatim text or a comment counts as a use too, an advisory false alarm. Empty for other output formats.
+    pub fn undefined_macros(&self, to: Format, from: Format) -> Vec<&'static str> {
+        if to != Format::Latex {
+            return Vec::new();
+        }
+        let (head, tail) = self.latex_frame(to);
+        let body: String = self.exported_runs(to, from).into_iter().map(|(_, text)| text).collect();
+        // The names the frame defines, then those the body uses, in the order of the table.
+        let defined: Vec<&str> = MACRO_DEFINITION
+            .captures_iter(head)
+            .chain(MACRO_DEFINITION.captures_iter(tail))
+            .filter_map(|caps| caps.get(1).map(|name| name.as_str()))
+            .collect();
+        let mut undefined = Vec::new();
+        for name in CUSTOM_MACROS {
+            let used = MACRO_USE.captures_iter(&body).any(|caps| &caps[1] == name);
+            if used && !defined.contains(&name) {
+                undefined.push(name);
+            }
+        }
+        undefined
     }
 
     /// The converted text as HTML for the output pane.
@@ -605,6 +658,29 @@ fn common_suffix_len(a: &str, b: &str) -> usize {
 }
 
 /// Escape text for insertion into HTML.
+/// `text` with every «…» written as three full stops, and in HTML output every ellipsis entity too, except inside
+/// web addresses, which the change would break (an ellipsis right after an address lies outside it, see
+/// `URL_PATTERN`). Text without an ellipsis is returned as it is.
+fn spell_out_ellipses(text: &str, html: bool) -> String {
+    let has_entity = html && ELLIPSIS_ENTITY.is_match(text);
+    if !text.contains('…') && !has_entity {
+        return text.to_owned();
+    }
+    let spell_out = |piece: &str| {
+        let dots = piece.replace('…', "...");
+        if has_entity { ELLIPSIS_ENTITY.replace_all(&dots, "...").into_owned() } else { dots }
+    };
+    let mut out = String::with_capacity(text.len() + 8);
+    let mut last = 0;
+    for address in URL_ANY.find_iter(text) {
+        out.push_str(&spell_out(&text[last..address.start()]));
+        out.push_str(address.as_str());
+        last = address.end();
+    }
+    out.push_str(&spell_out(&text[last..]));
+    out
+}
+
 pub fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
@@ -690,6 +766,79 @@ mod tests {
     use super::*;
     use crate::rules::{Rep, Scope, Step, rule_by_id};
     use regex::Regex;
+
+    /// By the owner's rule «…» reaches no output but LaTeX, protected text included: Markdown code, HTML attributes,
+    /// `<code>`, `<pre>`, scripts, and ellipsis entities, also when HTML is stripped to plain text. Inside a web
+    /// address it stays; LaTeX output keeps its macro, and LaTeX verbatim text and formulae their «…».
+    #[test]
+    fn the_ellipsis_character_reaches_only_latex_output() {
+        let cases: [(Format, &str); 4] = [
+            (Format::Plain, "Так… и `код…`"),
+            (Format::Markdown, "Так… и `код…` и [ссылка…](https://a.ru/x…y)"),
+            (
+                Format::Html,
+                "<p title=\"Так&hellip;\">Так… &#8230;</p><code>а…</code><pre>б&#x2026;</pre><script>x='…'</script>",
+            ),
+            (Format::Latex, "Так… \\verb|а…| $б…$ % в…\n"),
+        ];
+        for preset in ["convert", "proof"] {
+            for (from, text) in cases {
+                for to in [Format::Plain, Format::Markdown, Format::Html] {
+                    let mut settings = Settings { input_format: from, output_format: to, ..Settings::default() };
+                    settings.apply_preset(preset);
+                    settings.sync_auto_rules();
+                    let marked = typograph(text, &settings).marked;
+                    let output = marked.export(to, from);
+                    let without_address = output.replace("https://a.ru/x…y", "");
+                    let forms = ["…", "&hellip;", "&#8230;", "&#x2026;"];
+                    let leak = forms.iter().any(|form| without_address.contains(form));
+                    assert!(!leak, "{preset} {from:?}→{to:?}: {output:?}");
+                    assert!(!marked.to_html(to, from).replace("https://a.ru/x…y", "").contains('…'));
+                }
+            }
+        }
+        let markdown =
+            Settings { input_format: Format::Markdown, output_format: Format::Markdown, ..Settings::default() };
+        let marked = typograph(cases[1].1, &markdown).marked;
+        let expected = "Так... и\u{A0}`код...` и\u{A0}[ссылка...](https://a.ru/x…y)";
+        assert_eq!(marked.export(Format::Markdown, Format::Markdown), expected);
+        let mut latex = Settings { input_format: Format::Latex, output_format: Format::Latex, ..Settings::default() };
+        latex.sync_auto_rules();
+        let marked = typograph(cases[3].1, &latex).marked;
+        assert_eq!(marked.export(Format::Latex, Format::Latex), "Так\\ldotst{} \\verb|а…| $б…$ % в…\n");
+    }
+
+    /// The custom macros are reported while the preamble that would define them is missing: kept from a plain input
+    /// (none), removed, or the input's own without them; not with the full or minimal preamble, a preamble of the input
+    /// that defines them, or for another output format.
+    #[test]
+    fn custom_macros_without_a_definition_are_reported() {
+        let mut settings = Settings { output_format: Format::Latex, ..Settings::default() };
+        settings.sync_auto_rules();
+        let mut marked = typograph("Так... Кто?..", &settings).marked;
+        assert_eq!(marked.undefined_macros(Format::Latex, Format::Plain), ["ldotst", "ldotsq"]);
+        assert!(marked.undefined_macros(Format::Plain, Format::Plain).is_empty());
+        for (preamble, expected) in [(Preamble::Remove, 2), (Preamble::Minimal, 0), (Preamble::Add, 0)] {
+            marked.preamble = preamble;
+            assert_eq!(marked.undefined_macros(Format::Latex, Format::Plain).len(), expected, "{preamble:?}");
+        }
+
+        let mut latex = Settings { input_format: Format::Latex, output_format: Format::Latex, ..Settings::default() };
+        latex.sync_auto_rules();
+        let body = "\\begin{document}\nТак... конец\n\\end{document}\n";
+        let bare = typograph(&format!("\\documentclass{{article}}\n{body}"), &latex).marked;
+        assert_eq!(bare.undefined_macros(Format::Latex, Format::Latex), ["ldotst"]);
+        let defined = format!("\\documentclass{{article}}\n\\newcommand{{\\ldotst}}{{...}}\n{body}");
+        assert!(typograph(&defined, &latex).marked.undefined_macros(Format::Latex, Format::Latex).is_empty());
+
+        // `\skipped` comes from an accepted `latex_skipped` (strict preset).
+        let mut strict = Settings { output_format: Format::Latex, ..Settings::default() };
+        strict.apply_preset("strict");
+        strict.sync_auto_rules();
+        let mut quoted = typograph("Он писал: «Так <...> и было».", &strict).marked;
+        quoted.resolve_all(1);
+        assert_eq!(quoted.undefined_macros(Format::Latex, Format::Plain), ["skipped"]);
+    }
 
     fn step(pattern: &str, template: &'static str) -> Step {
         Step { re: Regex::new(pattern).unwrap(), rep: Rep::Template(template) }
