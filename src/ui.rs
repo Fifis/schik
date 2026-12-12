@@ -605,9 +605,16 @@ fn copy_all() {
 }
 
 /// The sample text for each input format; the files lie next to index.html (copied there by Trunk from `web/static/`).
-fn sample_file(format: Format) -> &'static str {
+/// The plain-text sample exists in the four interface languages, translated with its defects intact; the International
+/// page, whose interface is English, takes the English one. The other formats are Russian on every page.
+fn sample_file(format: Format, locale: Option<&str>) -> &'static str {
     match format {
-        Format::Plain => "test.txt",
+        Format::Plain => match locale {
+            Some("uk") => "test-uk.txt",
+            Some("en") | Some("int") => "test-en.txt",
+            Some("fr") => "test-fr.txt",
+            _ => "test-ru.txt",
+        },
         Format::Markdown => "test.md",
         Format::Latex => "test.tex",
         Format::Html => "test.html",
@@ -629,7 +636,7 @@ async fn fetch_text(url: &str) -> Result<String, String> {
 /// The «Пробный текст» button: fetch the sample for the chosen input format and put it into the input field. The
 /// samples are ordinary files beside the page, so they can be replaced on the server without rebuilding the module.
 fn load_sample() {
-    let name = sample_file(read_format("input-format"));
+    let name = sample_file(read_format("input-format"), page_locale().as_deref());
     spawn_local(async move {
         match fetch_text(name).await {
             Ok(text) => {

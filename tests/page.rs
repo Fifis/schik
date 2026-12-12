@@ -25,7 +25,7 @@ const EUPL_LINK: &str =
     r#"<a href="https://interoperable-europe.ec.europa.eu/collection/eupl" rel="license">EUPL-1.2</a>"#;
 
 /// Files that the page fetches or imports at run time and that Trunk must therefore copy into dist/.
-const COPIED: &[&str] = &["shared/i18n.js", "static/test.txt", "static/test.tex", "static/test.html"];
+const COPIED: &[&str] = &["shared/i18n.js", "static/test-ru.txt", "static/test.tex", "static/test.html"];
 
 
 fn read(relative: &str) -> String {

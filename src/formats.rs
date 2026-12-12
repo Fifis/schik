@@ -69,7 +69,7 @@ pub const HYPHEN_BREAKABLE: char = '\u{E006}';
 /// An omission inside a quotation, «<…>»; LaTeX `\skipped{}` (a custom macro).
 pub const SKIPPED: char = '\u{E007}';
 /// The TeX opening quotes ``` `` ``` read from LaTeX input. They print “ (U+201C), the same glyph as `\grqq`, so the
-/// plain character would come back as `\grqq{}`; the marker lets them return as ``` `` ```. The closing `''` needs no
+/// plain character would come back as “; the marker lets them return as ``` `` ```. The closing `''` needs no
 /// marker: it is decoded to ” (U+201D), which no other command prints.
 pub const QUOTE_TEX_OPEN: char = '\u{E008}';
 /// The start and the end of an unbreakable range such as «55–67» or «1991–1999»: LaTeX `\mbox{…}`, HTML
@@ -137,8 +137,9 @@ const HTML_MARKUP: &[(char, &str)] = &[('&', "&amp;"), ('<', "&lt;"), ('>', "&gt
 
 /// Typographic characters and their LaTeX (babel-russian) commands.
 const LATEX_COMMANDS: &[(char, &str)] = &[
-    ('\u{A0}', "~"), ('\u{202F}', "\\,"), ('\u{2009}', "\\,"), ('\u{2011}', "\"~"), ('—', "---"), ('–', "--"), ('„', "\\glqq{}"),
-    ('“', "\\grqq{}"), ('”', "''"), ('…', "\\ldots{}"), ('\u{AD}', "\\-"), ('©', "\\copyright{}"), ('°', "\\textdegree{}"),
+    // «», „, and “ are not here: LaTeX with utf8 input and T2A fonts reads them as they are (owner's rule).
+    ('\u{A0}', "~"), ('\u{202F}', "\\,"), ('\u{2009}', "\\,"), ('\u{2011}', "\"~"), ('—', "---"), ('–', "--"),
+    ('”', "''"), ('…', "\\ldots{}"), ('\u{AD}', "\\-"), ('©', "\\copyright{}"), ('°', "\\textdegree{}"),
     ('№', "\\No{}"), ('§', "\\S{}"), ('±', "$\\pm$"), ('×', "$\\times$"), ('−', "$-$"),
     ('²', "\\textsuperscript{2}"), ('³', "\\textsuperscript{3}"), ('≈', "$\\approx$"), ('≠', "$\\neq$"), ('≤', "$\\leq$"),
     ('≥', "$\\geq$"), ('←', "$\\leftarrow$"), ('→', "$\\rightarrow$"), ('•', "\\textbullet{}"), ('′', "$'$"), ('″', "$''$"),
@@ -566,13 +567,15 @@ mod tests {
     }
 
     /// The TeX quotes ``` `` ``` and `''` are decoded on import: the opening ones to a marker that returns to LaTeX as
-    /// ``` `` ``` (not as `\grqq{}`, which prints the same “), the closing ones to ”, which returns as `''`.
+    /// ``` `` ``` (not as “, the same glyph), the closing ones to ”, which returns as `''`. «», „, and “ are written
+    /// as they are, also when an author's `\glqq` and `\grqq` are read.
     #[test]
     fn tex_quotes_are_decoded_and_round_trip() {
         let (text, _) = import("``пример'' и <<ёлочки>>, $f''(x)$", Format::Latex);
         assert_eq!(text, "\u{E008}пример” и «ёлочки», $f''(x)$");
         // The guillemets are read from «<<…>>» but written as they are: T2A fonts with utf8 input have them.
         assert_eq!(export(&text, Format::Latex, Format::Latex), "``пример'' и «ёлочки», $f''(x)$");
+        assert_eq!(export("«Он сказал: „да“»", Format::Latex, Format::Plain), "«Он сказал: „да“»");
         assert_eq!(export(&text, Format::Plain, Format::Latex), "“пример” и «ёлочки», $f''(x)$");
         assert_eq!(export("“пример”", Format::Html, Format::Plain), "&ldquo;пример&rdquo;");
         assert_eq!(export(&text[..text.find(' ').unwrap()], Format::Html, Format::Latex), "&ldquo;пример&rdquo;");
@@ -612,7 +615,7 @@ mod tests {
         let (text, warnings) = import(src, Format::Latex);
         assert_eq!(text, "в\u{A0}доме — и т.\u{202F}д. «цитата» … 5\\% „x“ \\dotsc");
         assert!(warnings.is_empty());
-        assert_eq!(export(&text, Format::Latex, Format::Latex), "в~доме --- и т.\\,д. «цитата» \\ldots{} 5\\% \\glqq{}x\\grqq{} \\dotsc");
+        assert_eq!(export(&text, Format::Latex, Format::Latex), "в~доме --- и т.\\,д. «цитата» \\ldots{} 5\\% „x“ \\dotsc");
         assert_eq!(export("50% ~", Format::Latex, Format::Plain), "50\\% \\textasciitilde{}");
         assert!(import("$x$ \\skipped{}", Format::Latex).1.is_empty(), "formulae are protected by a rule now");
         assert_eq!(import("\\skipped{}", Format::Latex).0, "<…>");
