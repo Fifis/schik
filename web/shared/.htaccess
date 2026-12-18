@@ -13,7 +13,7 @@ AddDefaultCharset utf-8
 </IfModule>
 
 # Caching. Files whose names carry Trunk's 16-digit content hash (name-0123456789abcdef.css,
-# name-0123456789abcdef_bg.wasm, the favicon, …) never change under the same name, so they may be kept for a year.
+# name-0123456789abcdef_bg.wasm, …) never change under the same name, so they may be kept for a year.
 # Everything else (index.html, scripts copied verbatim, sample texts) is revalidated on every visit,
 # so that a new release is seen at once and never mixed with stale scripts.
 <IfModule mod_headers.c>

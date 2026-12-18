@@ -368,6 +368,11 @@ const G_LINKS: &str = "Ссылки";
 pub const GROUPS: [&str; 10] =
     [G_SPACES, G_SYMBOLS, G_PUNCT, G_PROOF, G_NBSP, G_STRICT_AMB, G_STRICT_FLAG, G_LATEX, G_LATEX_SYNTAX, G_LINKS];
 
+/// The catalogue keys of the group headings, in the order of `GROUPS`: the page shows `msg.group.<key>` of its language
+/// and falls back to the Russian heading above when the catalogue lacks it.
+pub const GROUP_KEYS: [&str; 10] =
+    ["spaces", "symbols", "punct", "proof", "nbsp", "strict_ambiguous", "strict_flag", "latex", "latex_syntax", "links"];
+
 /// A web address, simple and permissive, on one line:
 ///   `\b(?i:(?:https?|ftp)://|www\.)`   a scheme (any case) or a bare «www.» at a word boundary;
 ///   `(?:[^\s<>"«»„“”()]|\([^\s()<>]*\))*`   any characters but spaces, angle brackets, quotes, and brackets, where a
@@ -556,7 +561,7 @@ fn build_rules() -> Vec<Rule> {
         },
         Rule {
             id: "protect_babel_quotes", group: G_LATEX, title: "Не трогать макросы babel с кавычкой (\",, \"=, \"--- …)",
-            hint: "не трогать макросы babel-russian, уже стоящие в тексте: «\"---», «\"~», «\"=», «\",,» остаются как \
+            hint: "не трогать макросы babel-russian, уже стоящие в тексте: «\"---», «\"~», «\"=», «\",» остаются как \
                 есть.",
             class: Other, presets: NO_PRESET,
             // A straight quote followed by a babel-russian shorthand: `"---`, `"--*`, `"--~`, or one of the single
@@ -775,8 +780,7 @@ fn build_rules() -> Vec<Rule> {
         Rule {
             id: "ellipsis", group: G_SYMBOLS, title: "Многоточие и пробел после него: «ушла....и» → «ушла... и»",
             hint: "привести многоточие к трём точкам («?..», «!..» — к двум) и добавить пробел после него: «ушла....и» \
-                → «ушла... и». Внутри оно хранится как «…»: в LaTeX выводится \\ldots, в остальных форматах — три \
-                точки.",
+                → «ушла... и». В LaTeX выводится \\ldots, в остальных форматах — три точки.",
             class: Punct, presets: FROM_PUNCT,
             // ChkTeX Rule 11: three full stops become an ellipsis.
             scope: Scope::Cyrillic,

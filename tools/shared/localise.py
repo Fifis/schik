@@ -15,7 +15,7 @@ and writes into the same staging folder:
                          reflower works without a dictionary, Ёпрст keeps its rules, all of them Russian.
 
 Inputs, all UTF-8 JSON:
-  web/i18n/site.json            {"slug", "base" (absolute address ending in /), "locales", "default"}
+  web/i18n/site.json            {"slug", "base" (absolute address ending in /), "locales", "default", "repository"}
   web/i18n/<locale>.json        the application's catalogue: the keys common to the triad (pane labels, footer, locale
                                 names), kept identical in the three applications, followed by its own keys
   web/i18n/int.json (optional)  overrides of the English catalogue for the International page (its locale name)
@@ -26,13 +26,15 @@ Keys beginning with "msg." are runtime messages: they are embedded, without the 
 <script type="application/json" id="messages">.
 
 Placeholders in the template:
-  {{key}}        the catalogue string, HTML-escaped (valid in element content and in attribute values)
+  {{key}}        the catalogue string, HTML-escaped (valid in element content and in attribute values); in the about
+                 paragraphs (about.*) «GitHub» and the other two applications' names also become links
   {{@locale}}    the page's locale code, "int" for the International page (for <html data-locale>)
   {{@lang}}      the language of the interface (for <html lang>): the locale code, "en" for the International page
   {{@head}}      content-language, canonical, the five hreflang alternates (four locales and x-default), Open Graph,
                  and the JSON-LD description of the application (UNIFY §5.5); the template keeps <title>, the
-                 description, and the favicon
+                 description; the favicon is the main site's /favicon.ico, which browsers fetch unasked
   {{@locales}}   the language links with flags and names; the current page's link has aria-current
+  {{@triad}}     the logos of the three applications, each linking to its page in the same language
   {{@messages}}  the runtime catalogue
   {{@analytics}} Google Analytics (UNIFY §5.6): in release builds unless TRIAD_ANALYTICS=off, otherwise nothing
 
@@ -89,6 +91,11 @@ OG_LOCALES = {"ru": "ru_RU", "uk": "uk_UA", "en": "en_GB", "fr": "fr_FR", INTERN
 OG_SITE_NAME = "Andreï V. Kostyrka’s web site"
 # The licence page that the footers link to, named in the JSON-LD as well.
 LICENCE_URL = "https://interoperable-europe.ec.europa.eu/collection/eupl"
+# The triad in its processing order: each application's slug (also its folder, beside the other two under /tools/),
+# its logo (in shared/, copied into every application), and the common catalogue key of its name.
+TRIAD = [("reflower", "rafflesia-flower-ustrazhoper.png", "triad.reflower"),
+         ("schik", "schik-paragraph-exclamation-guillemet.png", "triad.schik"),
+         ("yoprst", "hedgehog-with-a-toilet-brush.png", "triad.yoprst")]
 
 # {{key}} or {{@special}}: lower-case letters, digits, and . _ - in key names.
 PLACEHOLDER = re.compile(r"\{\{(@?[a-z0-9_.-]+)\}\}")
@@ -211,6 +218,7 @@ def render_page(template, site, catalogues, locale, analytics):
                               f'<link rel="canonical" href="{page_url(site, locale)}">', *alternates(site),
                               *open_graph(site, table, locale), structured_data(site, catalogues, locale)]),
         "@locales": language_links(site, catalogues, locale),
+        "@triad": triad_links(site, table, locale),
         "@messages": runtime_messages(table),
         "@analytics": ANALYTICS if analytics else "",
     }
@@ -221,6 +229,8 @@ def render_page(template, site, catalogues, locale, analytics):
             return specials[key]
         if key not in table or not isinstance(table[key], str):
             raise BuildError(f"index.html: placeholder {{{{{key}}}}} has no string in the {locale} catalogue")
+        if key.startswith("about."):
+            return about_links(html.escape(table[key]), site, table, locale)
         return html.escape(table[key])
 
     page = PLACEHOLDER.sub(replace, template)
@@ -305,6 +315,49 @@ def language_links(site, catalogues, current):
                      f'{FLAGS[locale]} {name}</a>')
     label = html.escape(catalogues[current]["locales.label"])
     return f'<nav class="locales" aria-label="{label}">' + "".join(links) + "</nav>"
+
+
+def triad_links(site, table, locale):
+    """The three logos, each a link to that application's page in the language of this one; the current application's
+    link has aria-current, and the stylesheet fades the other two. The applications are sibling folders, so a link to
+    another goes up one level: ../schik/schik-fr.html, or ../schik/ from the International page."""
+    if site["slug"] not in [slug for slug, _, _ in TRIAD]:
+        raise BuildError(f"web/i18n/site.json: the slug {site['slug']} is not one of the triad")
+    links = []
+    for slug, image, key in TRIAD:
+        if not isinstance(table.get(key), str):
+            raise BuildError(f"the {locale} catalogue has no string {key} for the triad logos")
+        name = html.escape(table[key])
+        if slug == site["slug"]:
+            href, marker = page_href(site, locale), ' aria-current="page"'
+        else:
+            href, marker = sibling_href(slug, locale), ""
+        links.append(f'<a href="{href}" title="{name}"{marker}>'
+                     f'<img src="shared/{image}" alt="{name}" width="128" height="128"></a>')
+    return '<div class="triad">' + "".join(links) + "</div>"
+
+
+def sibling_href(slug, locale):
+    """The relative link to another application's page in the same language: the applications are sibling folders,
+    so ../schik/schik-fr.html, or the bare ../schik/ for the International page."""
+    return f"../{slug}/" + ("" if locale == INTERNATIONAL else page_name({"slug": slug}, locale))
+
+
+def about_links(text, site, table, locale):
+    """Links written into an about paragraph, which the catalogue keeps as plain text: «GitHub» leads to this
+    application's repository (site.json), and the name of each other application of the triad, in whatever inflection
+    («Устражёпером», «Ёпрстом»: the name and any letters after it), to its page in the same language. The text is
+    already escaped, so the inserted links are the only markup in it."""
+    if "repository" not in site:
+        raise BuildError("web/i18n/site.json: no repository for the GitHub link of the about section")
+    text = re.sub(r"(?<!\w)GitHub(?!\w)", f'<a href="{html.escape(site["repository"])}">GitHub</a>', text)
+    for slug, _, key in TRIAD:
+        if slug == site["slug"]:
+            continue
+        name = re.escape(html.escape(table[key]))
+        link = f'<a href="{sibling_href(slug, locale)}">'
+        text = re.sub(rf"(?<!\w){name}\w*", lambda found: link + found[0] + "</a>", text)
+    return text
 
 
 def runtime_messages(table):

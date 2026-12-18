@@ -107,8 +107,9 @@ thread_local! {
 
 /// The message `key` of the page's language with each `{name}` replaced by its value, as `t()` in shared/i18n.js
 /// does. An unknown key yields the key itself. The messages here avoid plural agreement ("замен: 3"), so a plural
-/// object, should one appear, is read in its "other" form. The rule titles, class labels, and session statistics
-/// come from the engine and remain Russian.
+/// object, should one appear, is read in its "other" form. The texts that come from the engine (rule titles and hints,
+/// group headings, preset names, space modes, and class labels) are read through `localised` instead; the session
+/// statistics remain Russian.
 fn msg(key: &str, params: &[(&str, &str)]) -> String {
     fill(lookup(key), params)
 }
@@ -128,6 +129,18 @@ fn notice_text(notice: &Notice) -> String {
     }
     let params: Vec<(&str, &str)> = notice.params.iter().map(|(name, value)| (*name, value.as_str())).collect();
     fill(wording, &params)
+}
+
+/// The text of `key` in the page's catalogue, or `russian` (the engine's own wording) if the catalogue lacks it, as
+/// for the rules that serve the Russian page only. Unlike `msg`, it fills no `{name}`: rule hints quote LaTeX braces.
+fn localised(key: &str, russian: &str) -> String {
+    let wording = lookup(key);
+    if wording == key { russian.to_owned() } else { wording }
+}
+
+/// The title of a rule in the page's language (`msg.rule.<id>.title`).
+fn rule_title(id: &str, russian: &str) -> String {
+    localised(&format!("rule.{id}.title"), russian)
 }
 
 fn lookup(key: &str) -> String {
@@ -273,22 +286,24 @@ fn build_rule_list(settings: &Settings) {
     let mut html = String::new();
     // A page shows only the rules serving its locale (see `rules::Scope`); a group left without rules is left out.
     let served = |rule: &&crate::rules::Rule| settings.serves(rule);
-    for group in GROUPS {
+    for (group, group_key) in GROUPS.into_iter().zip(crate::rules::GROUP_KEYS) {
         if !RULES.iter().filter(served).any(|r| r.group == group) {
             continue;
         }
         // The LaTeX syntax group has a master checkbox in its heading, which ticks or unticks all its rules.
         let master = group == crate::rules::G_LATEX_SYNTAX;
+        let heading = localised(&format!("group.{group_key}"), group);
         if master {
-            let _ = write!(html, r#"<fieldset><legend><label><input type="checkbox" data-group-toggle> {}</label></legend>"#, html_escape(group));
+            let _ = write!(html, r#"<fieldset><legend><label><input type="checkbox" data-group-toggle> {}</label></legend>"#, html_escape(&heading));
         } else {
-            let _ = write!(html, "<fieldset><legend>{}</legend>", html_escape(group));
+            let _ = write!(html, "<fieldset><legend>{}</legend>", html_escape(&heading));
         }
         // The space mode opens the «Пробелы» group: three mutually exclusive radio buttons on one line.
         if group == GROUPS[0] {
             html.push_str(r#"<div class="space-mode" role="radiogroup">"#);
             for mode in SpaceMode::ALL {
-                let _ = write!(html, r#"<label><input type="radio" name="space-mode" value="{}"> {}</label>"#, mode.as_str(), mode.label());
+                let label = localised(&format!("space-mode.{}", mode.as_str()), mode.label());
+                let _ = write!(html, r#"<label><input type="radio" name="space-mode" value="{}"> {}</label>"#, mode.as_str(), html_escape(&label));
             }
             html.push_str("</div>");
         }
@@ -307,12 +322,13 @@ fn build_rule_list(settings: &Settings) {
             let _ = write!(
                 html,
                 r#"<label class="rule" title="{tip}"><input type="checkbox" data-rule="{id}"{member}><span class="swatch c-{css}"></span>{title}<small>{badges}</small><span class="hint" aria-hidden="true">[?]</span></label>"#,
-                // The tooltip of the whole row, «id: hint», shows on hovering over any part of it (see `Rule::tooltip`).
-                tip = html_escape(&rule.tooltip()),
+                // The tooltip of the whole row, «id: hint», shows on hovering over any part of it (as
+                // `Rule::tooltip`); the hint is the page's translation, or the Russian one of the registry.
+                tip = html_escape(&format!("{}: {}", rule.id, localised(&format!("rule.{}.hint", rule.id), rule.hint))),
                 id = rule.id,
                 member = if master { " data-group-member" } else { "" },
                 css = rule.class.css(),
-                title = html_escape(rule.title),
+                title = html_escape(&rule_title(rule.id, rule.title)),
                 badges = badges.join(" "),
             );
         }
@@ -321,11 +337,42 @@ fn build_rule_list(settings: &Settings) {
     by_id("rules").set_inner_html(&html);
 }
 
+/// The name of a preset in the page's language (`msg.preset-name.<id>`), or its Russian label; an unknown identifier
+/// is shown as it stands.
+fn preset_name(id: &str) -> String {
+    let russian = PRESETS.iter().find(|p| p.id == id).map_or(id, |p| p.label);
+    localised(&format!("preset-name.{id}"), russian)
+}
+
+/// The session-statistics line under the report, in the page's language: the counts (`msg.stats`), the three rules that
+/// fired most often (`msg.stats-top`), and the favourite preset with its button number (`msg.stats-preset`). Each
+/// sentence is filled separately, so that a rule title quoting «{…}» cannot be mistaken for a placeholder of another.
+fn session_summary(stats: &crate::stats::SessionStats) -> String {
+    let (texts, sentences) = (stats.texts.to_string(), stats.sentences.to_string());
+    let changes = stats.changes().to_string();
+    let mut line = msg("stats", &[("texts", &texts), ("sentences", &sentences), ("changes", &changes)]);
+    let top: Vec<String> =
+        stats.top_rules(3).iter().map(|&(id, title, count)| format!("{} ×{count}", rule_title(id, title))).collect();
+    if !top.is_empty() {
+        line.push(' ');
+        line.push_str(&msg("stats-top", &[("rules", &top.join("; "))]));
+    }
+    if let Some(favourite) = stats.favourite_preset() {
+        let preset = match favourite.and_then(|id| PRESETS.iter().find(|p| p.id == id)) {
+            Some(p) => format!("{}. {}", p.number, preset_name(p.id)),
+            None => lookup("stats-own-preset"),
+        };
+        line.push(' ');
+        line.push_str(&msg("stats-preset", &[("preset", &preset)]));
+    }
+    line
+}
+
 /// One button per preset.
 fn build_preset_buttons() {
     let mut html = String::new();
     for p in PRESETS {
-        let _ = write!(html, r#"<button type="button" data-preset="{}">{}. {}</button>"#, p.id, p.number, html_escape(p.label));
+        let _ = write!(html, r#"<button type="button" data-preset="{}">{}. {}</button>"#, p.id, p.number, html_escape(&preset_name(p.id)));
     }
     by_id("presets").set_inner_html(&html);
 }
@@ -365,11 +412,12 @@ fn process_clicked() {
         // Report: certain changes by class, the ambiguous places, the rules that fired, then the session.
         let total: usize = outcome.counts.iter().filter(|c| c.kind == Kind::Replace).map(|c| c.n).sum();
         let ambiguous = outcome.marked.choices().len();
+        let class_label = |c: &ChangeClass| localised(&format!("class.{}", c.css()), c.label());
         let by_class: Vec<String> =
-            ChangeClass::CHANGES.iter().map(|c| format!("{} — {}", c.label(), outcome.total(*c))).collect();
+            ChangeClass::CHANGES.iter().map(|c| format!("{} — {}", class_label(c), outcome.total(*c))).collect();
         let mut fired = outcome.counts.clone();
         fired.sort_by(|a, b| b.n.cmp(&a.n));
-        let fired: Vec<String> = fired.iter().map(|c| format!("{} ×{}", c.title, c.n)).collect();
+        let fired: Vec<String> = fired.iter().map(|c| format!("{} ×{}", rule_title(c.id, c.title), c.n)).collect();
         let (total_text, ambiguous_text) = (total.to_string(), ambiguous.to_string());
         let milliseconds = format!("{elapsed:.1}");
         let counts = msg_html("report", &[
@@ -382,7 +430,7 @@ fn process_clicked() {
         let report = format!(
             "<div>{counts}</div><div>{}</div><div>{}</div>",
             html_escape(&fired.join("; ")),
-            html_escape(&st.stats.summary()),
+            html_escape(&session_summary(&st.stats)),
         );
         by_id("report").set_inner_html(&report);
         for warning in &outcome.warnings {
@@ -494,7 +542,8 @@ fn open_choice_menu(span: &Element) {
             same if !distinct(&same) && !choice.is_flag() => show(Format::Latex),
             other => other,
         };
-        let mut html = format!(r#"<div class="choice-title">{}</div>"#, html_escape(choice.title));
+        let title = rule_title(choice.rule_id, choice.title);
+        let mut html = format!(r#"<div class="choice-title">{}</div>"#, html_escape(&title));
         // A flag has two identical variants: there is nothing to replace, only to keep (the title says what to look
         // at; a correction, if one is needed, is made in the source). Any other place offers its original and every
         // replacement (several for a homograph's stresses).
@@ -586,7 +635,8 @@ fn copy_selection_as_plain(event: Event) {
 }
 
 /// The «Копировать» button: the whole result as plain text. `navigator.clipboard` is called through `Reflect` to
-/// avoid depending on the web-sys Clipboard API, which needs extra compiler flags in some versions.
+/// avoid depending on the web-sys Clipboard API, which needs extra compiler flags in some versions. The journal and
+/// the button report the copy only once the browser has written the text.
 fn copy_all() {
     let text = STATE.with_borrow(|st| st.last_plain.clone());
     let navigator = window().navigator();
@@ -597,11 +647,35 @@ fn copy_all() {
         .and_then(|f| f.dyn_into::<js_sys::Function>().ok());
     match (clipboard, write) {
         (Some(clipboard), Some(write)) => {
-            let _ = write.call1(&clipboard, &text.into());
-            log(&msg("copied", &[]));
+            let written = write.call1(&clipboard, &text.into()).ok();
+            let written = written.and_then(|value| value.dyn_into::<js_sys::Promise>().ok());
+            spawn_local(async move {
+                let done = match written {
+                    Some(promise) => JsFuture::from(promise).await.is_ok(),
+                    None => false,
+                };
+                if done {
+                    log(&msg("copied", &[]));
+                    show_copied();
+                } else {
+                    log(&msg("copy-failed", &[]));
+                }
+            });
         }
         _ => log(&msg("copy-failed", &[])),
     }
+}
+
+/// For a second the copy button says «Скопировано» in the accent colour and takes no click (triad.css, `.copied`).
+fn show_copied() {
+    let button = by_id("copy");
+    let _ = button.set_attribute("disabled", "");
+    let _ = button.class_list().add_1("copied");
+    let restore = Closure::once_into_js(move || {
+        let _ = button.class_list().remove_1("copied");
+        let _ = button.remove_attribute("disabled");
+    });
+    let _ = window().set_timeout_with_callback_and_timeout_and_arguments_0(restore.unchecked_ref(), 1000);
 }
 
 /// The sample text for each input format; the files lie next to index.html (copied there by Trunk from `web/static/`).
@@ -802,7 +876,7 @@ pub fn start() {
                 st.settings.apply_preset(&preset);
                 write_settings_to_dom(&st.settings);
             });
-            log(&msg("preset", &[("preset", preset.as_str())]));
+            log(&msg("preset", &[("preset", &preset_name(&preset))]));
             mark_stale(&msg("reason.preset", &[]));
         });
     }

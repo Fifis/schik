@@ -1,7 +1,7 @@
 //! Usage statistics of one session (the page stays open, nothing is stored or sent anywhere): how many texts and
 //! sentences were processed, how many changes each rule made, and which preset was used most.
 
-use crate::{engine::Outcome, rules::PRESETS};
+use crate::engine::Outcome;
 use regex::Regex;
 use std::{collections::BTreeMap, sync::LazyLock};
 
@@ -39,38 +39,26 @@ impl SessionStats {
         *self.presets.entry(preset.map(str::to_owned)).or_default() += 1;
     }
 
-    /// The `n` rules that fired most often, most frequent first (ties in rule order of their ids).
-    pub fn top_rules(&self, n: usize) -> Vec<(&'static str, usize)> {
-        let mut all: Vec<(&'static str, usize)> = self.rules.values().copied().collect();
-        all.sort_by_key(|&(_, n)| std::cmp::Reverse(n));
+    /// The `n` rules that fired most often, most frequent first (ties in rule order of their ids): (id, Russian title,
+    /// count). The page shows the title of its own language, found by the id.
+    pub fn top_rules(&self, n: usize) -> Vec<(&'static str, &'static str, usize)> {
+        let mut all: Vec<(&'static str, &'static str, usize)> =
+            self.rules.iter().map(|(&id, &(title, count))| (id, title, count)).collect();
+        all.sort_by_key(|&(_, _, count)| std::cmp::Reverse(count));
         all.truncate(n);
         all
     }
 
-    /// The preset used most often, by its button label («3. Корректура и пунктуация»), or «свой набор флажков».
-    pub fn favourite_preset(&self) -> Option<String> {
-        let (preset, _) = self.presets.iter().max_by_key(|(_, uses)| **uses)?;
-        Some(match preset.as_deref().and_then(|id| PRESETS.iter().find(|p| p.id == id)) {
-            Some(p) => format!("{}. {}", p.number, p.label),
-            None => "свой набор флажков".to_owned(),
-        })
+    /// The total of changes and flagged places of all rules.
+    pub fn changes(&self) -> usize {
+        self.rules.values().map(|(_, n)| n).sum()
     }
 
-    /// One line for the report: texts, sentences, changes, the three most frequent rules, the favourite preset.
-    pub fn summary(&self) -> String {
-        let changes: usize = self.rules.values().map(|(_, n)| n).sum();
-        let top: Vec<String> = self.top_rules(3).iter().map(|(title, n)| format!("{title} ×{n}")).collect();
-        let mut line = format!(
-            "За сессию: текстов — {}, предложений — {}, замен и пометок — {changes}.",
-            self.texts, self.sentences
-        );
-        if !top.is_empty() {
-            line.push_str(&format!(" Чаще всего: {}.", top.join("; ")));
-        }
-        if let Some(preset) = self.favourite_preset() {
-            line.push_str(&format!(" Любимая предустановка: {preset}."));
-        }
-        line
+    /// The preset used most often: `None` before the first text, `Some(None)` for a hand-made combination of
+    /// checkboxes, otherwise `Some(Some(id))`. The wording of the summary line belongs to the page (`msg.stats*`).
+    pub fn favourite_preset(&self) -> Option<Option<&str>> {
+        let (preset, _) = self.presets.iter().max_by_key(|(_, uses)| **uses)?;
+        Some(preset.as_deref())
     }
 }
 
@@ -100,14 +88,12 @@ mod tests {
         assert_eq!((stats.texts, stats.sentences), (3, 6));
         // The quotes rule replaced two quotes in each of the three texts.
         assert!(stats.rules.get("quotes").is_some_and(|(_, n)| *n == 6));
-        assert!(stats.top_rules(1)[0].1 >= 6);
-        assert_eq!(stats.favourite_preset().as_deref(), Some("3. Корректура и пунктуация"));
-        let summary = stats.summary();
-        assert!(summary.starts_with("За сессию: текстов — 3, предложений — 6"), "{summary}");
-        assert!(summary.contains("Любимая предустановка: 3."), "{summary}");
-        // A hand-made combination used most is named as such.
+        assert!(stats.top_rules(1)[0].2 >= 6);
+        assert_eq!(stats.changes(), stats.rules.values().map(|(_, n)| n).sum::<usize>());
+        assert_eq!(stats.favourite_preset(), Some(Some("proof")));
+        // A hand-made combination used most is reported as such.
         let mut own = SessionStats::default();
         own.record("а", &typograph("а", &settings), None);
-        assert_eq!(own.favourite_preset().as_deref(), Some("свой набор флажков"));
+        assert_eq!(own.favourite_preset(), Some(None));
     }
 }

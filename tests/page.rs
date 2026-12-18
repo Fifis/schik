@@ -150,6 +150,41 @@ fn the_four_catalogues_agree_and_the_template_has_every_generated_slot() {
     assert!(stamp.contains("python3 tools/shared/localise.py"), "the build hook does not generate the pages");
 }
 
+/// The panel's texts that the engine supplies in Russian (rule titles and hints, group headings, preset names, space
+/// modes, and change classes) are translated in the catalogues as `msg.*` keys. Every rule offered on a page other
+/// than the Russian one has its title and hint there; a rule of the Russian page alone has none, and the page shows
+/// the registry's text. The Russian catalogue repeats the registry word for word, so the two cannot drift apart.
+#[test]
+fn engine_texts_are_catalogued_and_the_russian_ones_repeat_the_registry() {
+    use schik_wasm::rules::{ChangeClass, GROUPS, GROUP_KEYS, PRESETS, RULES};
+    use schik_wasm::settings::SpaceMode;
+    let russian = catalogue("ru");
+    let word_for_word = |key: String, registry: &str| {
+        assert_eq!(russian.get(&key).map(String::as_str), Some(registry), "ru.json: {key} differs from the registry");
+    };
+    for rule in RULES.iter() {
+        let title = format!("msg.rule.{}.title", rule.id);
+        if ["uk", "en", "fr", "int"].iter().any(|page| rule.scope.serves(page)) {
+            word_for_word(title, rule.title);
+            word_for_word(format!("msg.rule.{}.hint", rule.id), rule.hint);
+        } else {
+            assert!(!russian.contains_key(&title), "{} serves the Russian page only and needs no translation", rule.id);
+        }
+    }
+    for (group, key) in GROUPS.iter().zip(GROUP_KEYS) {
+        word_for_word(format!("msg.group.{key}"), group);
+    }
+    for preset in PRESETS {
+        word_for_word(format!("msg.preset-name.{}", preset.id), preset.label);
+    }
+    for mode in SpaceMode::ALL {
+        word_for_word(format!("msg.space-mode.{}", mode.as_str()), mode.label());
+    }
+    for class in ChangeClass::CHANGES {
+        word_for_word(format!("msg.class.{}", class.css()), class.label());
+    }
+}
+
 /// Text content of the first element `<tag …>…</tag>`: markup removed, runs of white space reduced to one space.
 fn visible_text(html: &str, tag: &str) -> String {
     let start = html.find(&format!("<{tag}")).unwrap_or_else(|| panic!("no <{tag}> element"));
@@ -272,7 +307,10 @@ fn page_follows_the_shared_skeleton() {
     let output_header = slice(&page, r#"class="pane pane-output""#, "</div>");
     let (output_label, copy) = (russian("pane.output"), russian("copy"));
     assert!(output_header.contains(&format!("<span>{output_label}</span>")), "no «{output_label}» label");
-    let copy_button = format!("</svg> {copy}</button>");
+    // Both labels stand in the button; the stylesheet shows «Скопировано» for a second after a copy.
+    let copied = russian("copied");
+    let copy_button =
+        format!(r#"</svg> <span class="copy-label"><span>{copy}</span><span>{copied}</span></span></button>"#);
     assert!(output_header.contains(r#"<svg class="icon""#) && output_header.contains(&copy_button));
 
     // Under each field four format radios in the order plain, Markdown, HTML, LaTeX, all of them available.
@@ -340,21 +378,29 @@ fn international_catalogue() -> BTreeMap<String, String> {
 
 
 /// The generated pages carry what search engines and AI systems read (UNIFY §5.5, step C4). The test runs the page
-/// generator on the template, as the build hook does, into a temporary folder, and examines the five pages.
+/// generator on the template, as the build hook does, into a temporary folder, and examines the five pages: a debug
+/// build has no analytics, and a release build has Google Analytics on every page (UNIFY §5.6). The generator's
+/// report («localise: wrote …; analytics off») is captured, so that `cargo test` in deploy.sh does not print it as if
+/// it described the release build.
 #[test]
 fn generated_pages_carry_the_indexing_metadata() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let staging = std::env::temp_dir().join(format!("triad-pages-{}-{}", env!("CARGO_PKG_NAME"), std::process::id()));
     fs::create_dir_all(&staging).unwrap();
-    fs::copy(root.join("web/index.html"), staging.join("index.html")).unwrap();
-    let status = std::process::Command::new("python3")
-        .arg("tools/shared/localise.py")
-        .current_dir(root)
-        .env("TRUNK_STAGING_DIR", &staging)
-        .env("TRUNK_PROFILE", "debug")
-        .status()
-        .expect("python3 builds the pages");
-    assert!(status.success(), "the page generator failed");
+    // The generator replaces the staged index.html by the International page, so each run starts from the template.
+    let generate = |profile: &str| {
+        fs::copy(root.join("web/index.html"), staging.join("index.html")).unwrap();
+        let run = std::process::Command::new("python3")
+            .arg("tools/shared/localise.py")
+            .current_dir(root)
+            .env("TRUNK_STAGING_DIR", &staging)
+            .env("TRUNK_PROFILE", profile)
+            .env_remove("TRIAD_ANALYTICS")
+            .output()
+            .expect("python3 builds the pages");
+        assert!(run.status.success(), "the page generator failed: {}", String::from_utf8_lossy(&run.stderr));
+    };
+    generate("debug");
 
     // (locale, file, address); the International page is index.html at the bare address.
     let site = read("web/i18n/site.json");
@@ -395,8 +441,21 @@ fn generated_pages_carry_the_indexing_metadata() {
             assert!(data.contains(part), "{file}: JSON-LD lacks {part}");
         }
         assert!(data.starts_with('{') && data.ends_with('}'), "{file}: JSON-LD is no object");
-        assert!(html.contains("<section class=\"about\"") && html.contains("rel=\"icon\""), "{file}: about or icon");
-        for forbidden in ["noindex", "nofollow", "http-equiv=\"refresh\"", "{{"] {
+        // No favicon of its own: browsers take the main site's /favicon.ico. The three logos link to the sibling
+        // applications in the same language (their bare address from the International page).
+        assert!(html.contains("<section class=\"about\"") && !html.contains("rel=\"icon\""), "{file}: about or icon");
+        assert_eq!(between(&html, "<div class=\"triad\">", "</div>").matches("<img ").count(), 3, "{file}: logos");
+        let about = between(&html, "<section class=\"about\"", "</section>");
+        let github = r#"<a href="https://github.com/Fifis/schik/">GitHub</a>"#;
+        assert!(about.contains(github), "{file}: GitHub is no link to the repository");
+        for sibling in ["reflower", "yoprst"] {
+            let page = if *locale == "int" { String::new() } else { format!("{sibling}-{locale}.html") };
+            assert!(html.contains(&format!("href=\"../{sibling}/{page}\"")), "{file}: no link to {sibling}");
+            // The sibling's name in the about text links there too, whatever its inflection.
+            let link = format!("<a href=\"../{sibling}/{page}\">");
+            assert!(about.contains(&link), "{file}: the about text does not link {sibling}");
+        }
+        for forbidden in ["noindex", "nofollow", "http-equiv=\"refresh\"", "{{", "googletagmanager"] {
             assert!(!html.contains(forbidden), "{file}: contains {forbidden}");
         }
         if *locale != "int" {
@@ -409,6 +468,12 @@ fn generated_pages_carry_the_indexing_metadata() {
         list.sort();
         list.dedup();
         assert_eq!(list.len(), LOCALES.len(), "titles or descriptions repeat: {list:?}");
+    }
+    // The release build, which deploy.sh uploads, loads the site's analytics on every page.
+    generate("release");
+    for (_, file, _) in &pages {
+        let html = fs::read_to_string(staging.join(file)).unwrap();
+        assert!(html.contains("googletagmanager.com/gtag/js?id=G-P40MWFRCWN"), "{file}: no analytics in release");
     }
     fs::remove_dir_all(&staging).unwrap();
 }
