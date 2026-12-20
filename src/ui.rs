@@ -198,6 +198,10 @@ fn read_settings_from_dom(settings: &mut Settings) {
     // The variety of English: the checked radio button above the presets (shown on the English page only).
     let variety = select_all("input[name='english-variety']:checked").first().and_then(|el| el.dyn_ref::<HtmlInputElement>().map(HtmlInputElement::value));
     settings.english_variety = variety.as_deref().and_then(EnglishVariety::parse).unwrap_or_default();
+    // Two spaces between English sentences: the checkbox under the variety (see `Settings::sentence_double_space`).
+    if let Some(input) = by_id("sentence-double-space").dyn_ref::<HtmlInputElement>() {
+        settings.sentence_double_space = input.checked();
+    }
     if let Some(input) = by_id("latex-envs").dyn_ref::<HtmlInputElement>() {
         settings.latex_protected_envs = input.value();
     }
@@ -236,6 +240,9 @@ fn write_settings_to_dom(settings: &Settings) {
         if let Some(input) = el.dyn_ref::<HtmlInputElement>() {
             input.set_checked(input.value() == settings.english_variety.as_str());
         }
+    }
+    if let Some(input) = by_id("sentence-double-space").dyn_ref::<HtmlInputElement>() {
+        input.set_checked(settings.sentence_double_space);
     }
     if let Some(input) = by_id("latex-envs").dyn_ref::<HtmlInputElement>() {
         input.set_value(&settings.latex_protected_envs);
@@ -840,9 +847,9 @@ pub fn start() {
         });
     }
 
-    // The variety of English greys out the rules of the other variety at once (the general listener below marks the
-    // output stale).
-    for radio in select_all("input[name='english-variety']") {
+    // The variety of English greys out the rules of the other variety at once, and the option of two spaces between
+    // sentences the rule `sentence_spacing` (the general listener below marks the output stale).
+    for radio in select_all("input[name='english-variety'], #sentence-double-space") {
         on(&radio, "change", |_| {
             STATE.with_borrow_mut(|st| {
                 read_settings_from_dom(&mut st.settings);

@@ -41,14 +41,17 @@ fn russian(key: &str) -> String {
 }
 
 /// The catalogue of one locale (the keys common to the triad, then the application's). Every key stands on a line
-/// of its own with its value, so the file is read line by line; a plural object is kept as its JSON text.
+/// of its own with its value, so the file is read line by line; a plural object is kept as its JSON text. The marker
+/// «!TODO: » of a string the owner has not yet read is dropped: it records the state of the review, not the text.
 fn catalogue(locale: &str) -> BTreeMap<String, String> {
     let mut entries = BTreeMap::new();
     for path in [format!("web/i18n/{locale}.json")] {
         for line in read(&path).lines() {
             let Some(rest) = line.strip_prefix('"') else { continue };
             let (key, value) = rest.split_once("\": ").unwrap_or_else(|| panic!("{path}: malformed line {line}"));
-            let repeated = entries.insert(key.to_string(), json_string(value.trim_end_matches(','))).is_some();
+            let text = json_string(value.trim_end_matches(','));
+            let text = text.strip_prefix("!TODO: ").map_or(text.clone(), str::to_owned);
+            let repeated = entries.insert(key.to_string(), text).is_some();
             assert!(!repeated, "{path}: {key} is defined twice");
         }
     }

@@ -122,6 +122,11 @@ impl EnglishVariety {
     }
 }
 
+/// The serde default of the options that are on unless a settings file says otherwise (`sentence_double_space`).
+const fn enabled_by_default() -> bool {
+    true
+}
+
 /// The locale assumed when none is set (the command-line filter, the tests): Russian, the language whose texts the
 /// golden fixtures and the filter's users have. Without it the rules of every language would run on one text.
 pub const DEFAULT_LOCALE: &str = "ru";
@@ -152,6 +157,11 @@ pub struct Settings {
     /// British or American conventions for the English rules (see `EnglishVariety`).
     #[serde(default)]
     pub english_variety: EnglishVariety,
+    /// Two spaces between English sentences: the checkbox under the variety of English. Unticked, it switches the
+    /// rule `sentence_spacing` off whatever the rule's own checkbox says, and the spaces between sentences are merged
+    /// into one like any others (Bringhurst 2.1.4). A file written before the option existed loads with it on.
+    #[serde(default = "enabled_by_default")]
+    pub sentence_double_space: bool,
     #[serde(default)]
     pub rules: Vec<RuleSetting>,
     /// The interface locale of the page («ru», «uk», «en», «fr», or «int»): rules that do not serve it (see
@@ -183,6 +193,7 @@ impl Default for Settings {
             space_mode: SpaceMode::Clean,
             latex_protected_envs: String::new(),
             english_variety: EnglishVariety::British,
+            sentence_double_space: true,
             rules,
             locale: None,
         };
@@ -221,12 +232,14 @@ impl Settings {
     }
 
     /// Whether the other settings switch a rule off whatever its checkbox says (the page greys it out, keeping the
-    /// tick): the space mode (see `SpaceMode::disables`), the variety of English (see `EnglishVariety::disables`), an
+    /// tick): the space mode (see `SpaceMode::disables`), the variety of English (see `EnglishVariety::disables`), the
+    /// option of two spaces between sentences (`sentence_double_space`), an
     /// input other than LaTeX for the checks of LaTeX syntax, LaTeX output for the rules that have nothing to do there
     /// (`rules::NOT_IN_LATEX_OUTPUT`), and a locale the rule does not serve (such a rule has no checkbox at all).
     pub fn suppresses(&self, rule: &crate::rules::Rule) -> bool {
         self.space_mode.disables(rule)
             || self.english_variety.disables(rule)
+            || (rule.id == "sentence_spacing" && !self.sentence_double_space)
             || (rule.group == crate::rules::G_LATEX_SYNTAX && self.input_format != Format::Latex)
             || (self.output_format == Format::Latex && NOT_IN_LATEX_OUTPUT.contains(&rule.id))
             || !self.serves(rule)
@@ -291,6 +304,7 @@ impl Settings {
         merged.latex_preamble = imported.latex_preamble;
         merged.latex_protected_envs = imported.latex_protected_envs;
         merged.english_variety = imported.english_variety;
+        merged.sentence_double_space = imported.sentence_double_space;
         merged.sync_auto_rules();
 
         // Without rules the file is just a preset choice (which brings its own space mode).
@@ -358,7 +372,8 @@ mod tests {
         // (rule, scope, pages that run it): Russian lexis, a Cyrillic convention, and an international rule.
         let cases = [
             ("nbsp_prepositions", crate::rules::Scope::Russian, &["ru"][..]),
-            ("space_after_punct", crate::rules::Scope::Cyrillic, &["ru", "uk"][..]),
+            ("space_after_punct", crate::rules::Scope::International, &["ru", "uk", "en", "fr", "int"][..]),
+            ("space_before_punct", crate::rules::Scope::Pages(&["ru", "uk"]), &["ru", "uk"][..]),
             ("minus_sign", crate::rules::Scope::International, &["ru", "uk", "en", "fr", "int"][..]),
             ("sentence_spacing", crate::rules::Scope::English, &["en"][..]),
             ("nested_quotes_space", crate::rules::Scope::Latin, &["en", "fr"][..]),
@@ -431,6 +446,15 @@ mod tests {
         assert!(s.to_json().contains("\"english_variety\": \"american\""));
         let (old, _) = Settings::from_json(r#"{ "preset": "proof" }"#).unwrap();
         assert_eq!(old.english_variety, EnglishVariety::British);
+        // Two spaces between sentences: on by default and in old files; off, the rule is switched off (greyed out)
+        // but keeps its tick, and the choice survives saving and loading.
+        assert!(old.sentence_double_space && Settings::default().sentence_double_space);
+        s.locale = Some("en".to_owned());
+        assert!(s.is_active(rule("sentence_spacing")));
+        s.sentence_double_space = false;
+        assert!(s.is_enabled("sentence_spacing") && !s.is_active(rule("sentence_spacing")));
+        let (back, _) = Settings::from_json(&s.to_json()).unwrap();
+        assert!(!back.sentence_double_space);
     }
 
     #[test]

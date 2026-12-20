@@ -91,6 +91,8 @@ pub enum Kind {
 /// minus, mathematical signs) serves every page, the International one included. The four languages exclude one
 /// another, and so do the two scripts. A rule is classified by what its patterns and replacements assume, not by
 /// the language of its title: when in doubt it stays Russian, the only language whose rules have been written.
+/// `Pages` names the pages of a rule that suits several languages but not a script or every language: removing the
+/// space before «;:!?» serves Russian, Ukrainian, and English, whereas French typography wants a space there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scope {
     Russian,
@@ -100,6 +102,8 @@ pub enum Scope {
     Cyrillic,
     Latin,
     International,
+    /// The interface locales listed, such as `&["ru", "uk", "fr"]`.
+    Pages(&'static [&'static str]),
 }
 
 impl Scope {
@@ -114,6 +118,7 @@ impl Scope {
             Scope::Ukrainian => locale == "uk",
             Scope::English => locale == "en",
             Scope::French => locale == "fr",
+            Scope::Pages(pages) => pages.contains(&locale),
         }
     }
 }
@@ -159,8 +164,14 @@ pub const NOT_IN_LATEX_OUTPUT: [&str; 1] = ["sentence_spacing"];
 
 /// The English rules written for one variety only; the other variety switches them off (see
 /// `settings::EnglishVariety`).
-pub const BRITISH_RULES: [&str; 2] = ["dash_british", "quote_punct_british"];
-pub const AMERICAN_RULES: [&str; 2] = ["dash_american", "quote_punct_american"];
+pub const BRITISH_RULES: [&str; 6] = [
+    "dash_british", "quote_punct_british", "quotes_british", "quote_levels_british", "title_stops_british",
+    "spelling_ize_british",
+];
+pub const AMERICAN_RULES: [&str; 6] = [
+    "dash_american", "quote_punct_american", "quotes_american", "quote_levels_american", "title_stops_american",
+    "spelling_ise_american",
+];
 
 /// A preset is a named combination of checkboxes. Which rules belong to which preset is stored in the rules themselves
 /// (and may be redefined by the user through the JSON settings).
@@ -799,6 +810,15 @@ fn build_rules() -> Vec<Rule> {
             ],
         },
         Rule {
+            id: "etc_ellipsis", group: G_PUNCT, title: "«etc...» → «etc.»", class: Punct, presets: FROM_PUNCT,
+            hint: "убрать многоточие после «etc»: «etc...», «etc…» → «etc.».",
+            // Jacques André, table 2: one writes «etc.», never «etc…» nor «etc.…»; English usage agrees (the
+            // abbreviation already says that the list goes on).
+            scope: Scope::Latin,
+            kind: Kind::Replace,
+            steps: vec![tpl(r"\b(etc)(?:\.{2,}|\.?…)", "${1}.")],
+        },
+        Rule {
             id: "hyphen_nibud", group: G_SYMBOLS, title: "Дефис перед «-нибудь»", class: Dash, presets: FROM_PROOF,
             hint: "поставить дефис перед «нибудь»: «кто нибудь» → «кто-нибудь».",
             // A letter, then either a hyphen with optional spaces around it or plain spaces, then «нибудь» as a whole
@@ -887,6 +907,23 @@ fn build_rules() -> Vec<Rule> {
             ],
         },
         Rule {
+            id: "hyphen_compounds_uk", group: G_PROOF, title: "«з за», «з під», «хто небудь», «все таки» → «з-за», «з-під», «хто-небудь», «все-таки»",
+            hint: "поставить дефис в украинских составных предлогах и частицах: «з за» → «з-за», «із під» → «із-під», \
+                «хто небудь» → «хто-небудь», «все таки» → «все-таки».",
+            class: Dash, presets: FROM_PROOF,
+            // Ukrainian orthography (Український правопис, 2019): the compound prepositions «з-за», «з-під», «з-над»,
+            // «з-поміж», «з-понад», «з-посеред» (also with «із»), the particle «-небудь», and «-таки» after «все»,
+            // «так», «знову», «досить» are hyphenated; none of the spaced forms is a word of its own. («Будь-»
+            // and «казна-» are left out: «будь що» may be an imperative.)
+            scope: Scope::Ukrainian,
+            kind: Kind::Replace,
+            steps: vec![
+                tpl(r"(?i)\b(з|із)[ \t]+(за|під|над|поміж|понад|посеред)\b", "${1}-${2}"),
+                tpl(r"(?i)\b(хто|кого|кому|ким|кім|що|чого|чому|чим|чім|який|яка|яке|які|якого|якої|якому|якій|яким|якими|яких|чий|чия|чиє|чиї|чийого|чиєї|де|куди|коли|звідки|як|скільки)[ \t]+(небудь)\b", "${1}-${2}"),
+                tpl(r"(?i)\b(все|так|знову|досить)[ \t]+(таки)\b", "${1}-${2}"),
+            ],
+        },
+        Rule {
             id: "hyphen_one_sided", group: G_SYMBOLS,
             hint: "исправить дефис, прилипший с одной стороны: «когда- то» → «когда-то»; «двух- и трёхосновные» — с \
                 неразрывным пробелом.",
@@ -900,6 +937,32 @@ fn build_rules() -> Vec<Rule> {
                 tpl(r"([а-яА-ЯёЁ])-[ \t]+((?i:и|или|либо)\b)", "${1}-\u{A0}${2}"),
                 // 2. A one-sided hyphen before a particle is glued: «когда- то», «зачем -то», «всё- таки».
                 tpl(r"([а-яА-ЯёЁ])(?:-[ \t]+|[ \t]+-)((?i:то|либо|нибудь|ка|кась|таки)\b)", "${1}-${2}"),
+            ],
+        },
+        Rule {
+            id: "hyphen_spaced_latin", group: G_PROOF, title: "Дефис с пробелами: «so- called», «well -known», «self - made» → «so-called»?",
+            hint: "предложить убрать пробелы вокруг дефиса в составном слове: «so- called» → «so-called», «well \
+                -known» → «well-known», «self - made» → «self-made»; «two- and three-year» остаётся.",
+            class: Dash, presets: FROM_PROOF,
+            // Three forms, all only offered, since a spaced hyphen may also be a dash typed carelessly:
+            //   a hyphen spaced on both sides after a common first element (self, well, so, half, non, semi…, and
+            //   French demi, mi, sous, arrière…): «self - made»; it must run before the dash rules, which would
+            //   otherwise make it a dash;
+            //   a hyphen glued to the first word only: «so- called», unless the next word is «and», «or», «to», «et»,
+            //   «ou», or «à»: a suspended hyphen, «two- and three-year» (`suspended_hyphen`);
+            //   a hyphen glued to the second word only, before at least three lower-case letters: «well -known»
+            //   (two letters, as in «ls -la», are more likely a command-line option).
+            scope: Scope::Latin,
+            kind: Kind::Ambiguous,
+            steps: vec![
+                tpl(
+                    r"(?i)\b(self|well|so|half|ill|ex|non|co|semi|anti|quasi|cross|mid|multi|vice|demi|mi|sous|néo|arrière|avant|après|contre)[ \t]+-[ \t]+(\p{L})",
+                    "${1}-${2}",
+                ),
+                // The French pronoun and demonstrative suffixes, «lui - même», «celui - ci».
+                tpl(r"(\p{L})[ \t]+-[ \t]+((?i:même|mêmes|ci|là))\b", "${1}-${2}"),
+                func(r"(\p{L})-[ \t]+(\p{L}+)", suspended_hyphen),
+                tpl(r"(\p{L}{2})[ \t]+-(\p{Ll}{3})", "${1}-${2}"),
             ],
         },
         Rule {
@@ -1074,7 +1137,7 @@ fn build_rules() -> Vec<Rule> {
             presets: FROM_PUNCT,
             // ChkTeX Rule 8: the length of a dash depends on its place; Russian usage wants a spaced em dash between
             // words and a closed en dash between numbers.
-            scope: Scope::Cyrillic,
+            scope: Scope::Pages(&["ru", "uk", "fr"]),
             kind: Kind::Replace,
             steps: vec![
                 // A dash-like sign opening a line is a dialogue dash, followed by a no-break space: one to three
@@ -1099,12 +1162,12 @@ fn build_rules() -> Vec<Rule> {
         },
         Rule {
             id: "dash_british", group: G_SYMBOLS, title: "Тире между словами по-британски: «word – word»", class: Dash,
-            hint: "поставить между словами короткое тире с пробелами, как принято в британском английском: «word - word» \
-                → «word~– word».",
+            hint: "поставить между словами короткое тире с пробелами, как принято в британском английском: «word - word», \
+                «word—word» → «word~– word».",
             presets: FROM_PUNCT,
             // ChkTeX Rule 8 in its English form: the length of a dash depends on its place. British usage puts a
             // spaced en dash between words; the space before it is a no-break one, so that no line begins with the
-            // dash (LaTeX `word~-- word`). A closed em dash, «I—I don't know», is left as the author wrote it. Only
+            // dash (LaTeX `word~-- word`). A closed em dash between words, «word—word», becomes one as well. Only
             // for British English (see `BRITISH_RULES`); `dash_american` is its counterpart.
             scope: Scope::English,
             kind: Kind::Replace,
@@ -1114,6 +1177,8 @@ fn build_rules() -> Vec<Rule> {
                 // One to three hyphens, an en dash, a figure dash, or an em dash, spaced, after a word. The next word
                 // is not captured, so that «a - b - c» is caught in one pass.
                 tpl(r"(\S)[ \t\u{A0}]+(?:-{1,3}|[–‒—])[ \t]+", "${1}\u{A0}– "),
+                // A closed em dash between two letters: «word—word» → «word~– word».
+                tpl(r"(\p{L})—(\p{L})", "${1}\u{A0}– ${2}"),
                 // The same at the end of a line.
                 tpl(r"(?m)(\S)[ \t\u{A0}]+(?:-{1,3}|[–‒—])[ \t]*$", "${1}\u{A0}–"),
                 // An em dash spaced on one side only: «word— word», «word —word».
@@ -1206,11 +1271,14 @@ fn build_rules() -> Vec<Rule> {
             class: Other, presets: FROM_PROOF,
             // A digit, optional spaces, an optional metric prefix (мк, м, с, д, к) and «м» (captured together as
             // group 1), an optional caret, and the power 2 or 3 standing alone (`\b` stops at «м23» and «м2а»).
-            scope: Scope::Cyrillic,
+            scope: Scope::International,
             kind: Kind::Replace,
             steps: vec![
                 tpl(r"(\d[ \t\u{A0}]*(?:мк|м|с|д|к)?м)\^?2\b", "${1}²"),
                 tpl(r"(\d[ \t\u{A0}]*(?:мк|м|с|д|к)?м)\^?3\b", "${1}³"),
+                // The same with Latin unit symbols: «5 m2», «cm^3», «µm2».
+                tpl(r"(\d[ \t\u{A0}]*(?:µ|m|c|d|k)?m)\^?2\b", "${1}²"),
+                tpl(r"(\d[ \t\u{A0}]*(?:µ|m|c|d|k)?m)\^?3\b", "${1}³"),
             ],
         },
         Rule {
@@ -1297,7 +1365,7 @@ fn build_rules() -> Vec<Rule> {
             //   `([`'’‘”])`                      group 4: the closing mark.
             // The replacer refuses a plain ``…'' pair (that is `english_quotes`), a quotation ending in a space, and
             // a closing mark glued to a letter; it chooses «…» or, inside guillemets, „…“.
-            scope: Scope::Russian,
+            scope: Scope::Pages(&["ru", "uk"]),
             kind: Kind::Ambiguous,
             steps: vec![contextual(
                 r"(^|[\s(\[«„“—\u{E000}\u{E001}])([`'‘‚\u{E008}])((?:[^\s`'‘’‚\u{E008}”]|['’]\p{L})(?:[^`'‘’‚\u{E008}”\n]|['’]\p{L})*)([`'’‘”])",
@@ -1319,6 +1387,29 @@ fn build_rules() -> Vec<Rule> {
             ],
         },
         Rule {
+            id: "english_single_quotes", group: G_PUNCT, title: "Одинарные кавычки и апостроф в начале слова: 'word' → ‘word’, '90s → ’90s",
+            hint: "заменить машинописные одинарные кавычки английскими, а машинописный апостроф в начале слова — типографским: \
+                «'word'» → «‘word’», «'90s» → «’90s», «rock 'n' roll» → «rock ’n’ roll».",
+            class: Punct, presets: FROM_PUNCT,
+            // After `apostrophe`, which has turned every «'» after a letter into «’»; what is left of the straight
+            // single quotes stands at a word start or after punctuation. The elisions are taken first, so that they
+            // are not mistaken for opening quotes (Butterick, «Apostrophes»):
+            //   `'(\d\d(?:s)?)\b`              two digits of a year, «'90s», «'21» → «’»;
+            //   `'(n’|n'|(?:em|tis|…)\b)`     «'n'», «'em», «'tis», «'twas», «'til», «'cause» → «’»;
+            //   `(^|[\s(\[“—–])'([\p{L}\d])`  after a line start, a space, a bracket, a quote, or a dash and before
+            //                                 a letter or digit: an opening quote «‘» (its level, single or double, is
+            //                                 then set by `quote_levels_british` or `quote_levels_american`);
+            //   `([.,;:!?…)\]])'`              after punctuation: a closing «’».
+            scope: Scope::English,
+            kind: Kind::Replace,
+            steps: vec![
+                tpl(r"(^|[^\p{L}\d’'])'(\d\d(?:s)?)\b", "${1}’${2}"),
+                tpl(r"(?i)(^|[\s(\[“—–])'(n’|n'|(?:em|tis|twas|til|cause)\b)", "${1}’${2}"),
+                tpl(r"(?m)(^|[\s(\[“—–])'([\p{L}\d])", "${1}‘${2}"),
+                tpl(r"([.,;:!?…)\]])'", "${1}’"),
+            ],
+        },
+        Rule {
             id: "english_quotes", group: G_PUNCT, title: "Английские кавычки “…” и ”…” → по русским правилам",
             hint: "заменить английские кавычки русскими: «“так”» → ««так»».",
             class: Punct, presets: FROM_PUNCT,
@@ -1327,30 +1418,30 @@ fn build_rules() -> Vec<Rule> {
             // also what the TeX `''` is decoded to). The pair becomes straight quotes, and the `quotes` rule right
             // after it chooses «» or „“ by the nesting depth.
             // ChkTeX Rule 34: English quotation marks are set the Russian way, each on its own side.
-            scope: Scope::Russian,
+            scope: Scope::Pages(&["ru", "uk"]),
             kind: Kind::Replace,
             steps: vec![tpl(r#"[“”\u{E008}]([^“”„"«»\u{E008}\n]*)”"#, r#""${1}""#)],
         },
         Rule {
-            id: "quotes", group: G_PUNCT, title: "Прямые кавычки → «ёлочки» и „лапки“ по уровню", class: Punct,
-            hint: "заменить прямые кавычки «ёлочками», а вложенные — «лапками»: «\"он \"так\"сказал\"» → ««он „так“ \
+            id: "quotes", group: G_PUNCT, title: "Прямые кавычки → «ёлочки и „лапки“» по уровню", class: Punct,
+            hint: "заменить прямые кавычки «ёлочками», а вложенные — „лапками“: «\"он \"так\"сказал\"» → ««он „так“ \
                 сказал»».",
             presets: FROM_PUNCT,
             // Every straight quote; the replacer weighs all quotes of its line at once (see `quotes_resolver`) and
             // replaces them only if the line resolves unambiguously. The others are left to `quotes_unresolved`.
             // ChkTeX Rule 18: straight quotation marks become typographic ones.
-            scope: Scope::Russian,
+            scope: Scope::Pages(&["ru", "uk"]),
             kind: Kind::Replace,
             steps: vec![contextual(r#"""#, quotes_resolver)],
         },
         Rule {
-            id: "quote_levels", group: G_PUNCT, title: "Кавычки не того уровня: „такая «чудачная» вещь“ → «такая „чудачная“ вещь»",
-            hint: "исправить уровни кавычек: «„такая «чудачная» вещь“» → ««такая „чудачная“ вещь»».",
+            id: "quote_levels", group: G_PUNCT, title: "Кавычки не того уровня: „такая «странная» вещь“ → «такая „странная“ вещь»",
+            hint: "исправить уровни кавычек: «„такая «странная» вещь“» → ««такая „странная“ вещь»».",
             class: Punct, presets: FROM_PUNCT,
             // Every typographic quote; the paragraph is weighed as a whole by `relevel_quote_paragraph`, and the
             // quotes at the wrong level are replaced, provided the paragraph balances. After `quotes`, so that the
             // straight quotes it resolved count too.
-            scope: Scope::Russian,
+            scope: Scope::Pages(&["ru", "uk"]),
             kind: Kind::Replace,
             steps: vec![contextual(r"[«»„“]", quote_levels_resolver)],
         },
@@ -1365,16 +1456,76 @@ fn build_rules() -> Vec<Rule> {
             //                               dash, or the end of an HTML tag it opens a quotation, otherwise closes;
             //   (?P<open>[«„]), (?P<close>[»“])   existing typographic quotes, counted to keep the depth right.
             // ChkTeX Rule 18: straight quotation marks that `quotes` could not place are offered.
-            scope: Scope::Russian,
+            scope: Scope::Pages(&["ru", "uk"]),
             kind: Kind::Ambiguous,
             steps: vec![stateful(r#"(?m)(?P<pre>^|[\s(\[«„/—–>-])?"|(?P<open>[«„])|(?P<close>[»“])"#, quotes_replacer)],
+        },
+        Rule {
+            id: "quotes_british", group: G_PUNCT, title: "Прямые кавычки по-британски: ‘…’, внутри “…”", class: Punct,
+            hint: "заменить прямые кавычки британскими: снаружи одинарные, внутри двойные: «\"yes\"» → «‘yes’», \
+                «\"a \"b\" c\"» → «‘a “b” c’».",
+            presets: FROM_PUNCT,
+            // The line-by-line resolver of `quotes` with the British marks (`BRITISH_QUOTES`). Existing double quotes
+            // count as levels; single ones cannot be told from apostrophes at a glance and are set right afterwards
+            // by `quote_levels_british`. Only for British English (see `BRITISH_RULES`).
+            scope: Scope::English,
+            kind: Kind::Replace,
+            steps: vec![contextual(r#"""#, british_quotes_resolver)],
+        },
+        Rule {
+            id: "quotes_american", group: G_PUNCT, title: "Прямые кавычки по-американски: “…”, внутри ‘…’", class: Punct,
+            hint: "заменить прямые кавычки американскими: снаружи двойные, внутри одинарные: «\"yes\"» → «“yes”», \
+                «\"a \"b\" c\"» → «“a ‘b’ c”».",
+            presets: FROM_PUNCT,
+            // The same with the American marks (`AMERICAN_QUOTES`). Only for American English (`AMERICAN_RULES`).
+            scope: Scope::English,
+            kind: Kind::Replace,
+            steps: vec![contextual(r#"""#, american_quotes_resolver)],
+        },
+        Rule {
+            id: "quote_levels_british", group: G_PUNCT, title: "Кавычки по-британски: “word” → ‘word’, внутри “…”",
+            hint: "предложить британский порядок кавычек: снаружи одинарные, внутри двойные: «“a ‘b’ c”» → \
+                «‘a “b” c’».",
+            class: Punct, presets: FROM_PUNCT,
+            // Every curly quote of a line is read by `relevel_quote_line` with a stack, and the marks at the wrong
+            // level for British English are proposed: an American quotation pasted into a British text. A «’»
+            // closes a level only after a «‘» and before no letter or digit, else it is an apostrophe («don’t»,
+            // «’90s»); a plural possessive at the end of a quotation («‘the students’ books’») can still deceive
+            // it, which is why the change is only offered. Only for British English (see `BRITISH_RULES`).
+            scope: Scope::English,
+            kind: Kind::Ambiguous,
+            steps: vec![contextual(r"[“”‘’]", british_quote_levels)],
+        },
+        Rule {
+            id: "quote_levels_american", group: G_PUNCT, title: "Кавычки по-американски: ‘word’ → “word”, внутри ‘…’",
+            hint: "предложить американский порядок кавычек: снаружи двойные, внутри одинарные: «‘a “b” c’» → \
+                «“a ‘b’ c”».",
+            class: Punct, presets: FROM_PUNCT,
+            // The same with the American marks. Only for American English (see `AMERICAN_RULES`).
+            scope: Scope::English,
+            kind: Kind::Ambiguous,
+            steps: vec![contextual(r"[“”‘’]", american_quote_levels)],
+        },
+        Rule {
+            id: "french_quotes", group: G_PUNCT, title: "Кавычки по-французски: «…», внутри “…”", class: Punct,
+            hint: "заменить прямые кавычки французскими «ёлочками», вложенные — английскими, и исправить уровни: \
+                «\"a \"b\" c\"» → ««a “b” c»», «“a”» → ««a»».",
+            presets: FROM_PUNCT,
+            // Imprimerie nationale and Jacques André: « guillemets » outside, “anglais” inside. First the straight
+            // quotes, by the resolver of `quotes` with the French marks (`FRENCH_QUOTES`); then every « » “ ” of a
+            // line is read with a stack and the marks at the wrong level are replaced (`relevel_quote_line`): an
+            // English “citation” at the top level becomes « citation ». French has no apostrophe among these marks,
+            // so the levels need not be offered.
+            scope: Scope::French,
+            kind: Kind::Replace,
+            steps: vec![contextual(r#"""#, french_quotes_resolver), contextual(r"[«»“”]", french_quote_levels)],
         },
         Rule {
             id: "space_around_brackets", group: G_PUNCT, title: "Пробел перед «(», «« » и после «)», «» »: оценка«отл.» → оценка «отл.»",
             hint: "поставить пробел перед открывающей скобкой и кавычкой и после закрывающей: «оценка«отл.»» → \
                 «оценка «отл.»».",
             class: Space, presets: FROM_PUNCT,
-            scope: Scope::Cyrillic,
+            scope: Scope::International,
             kind: Kind::Replace,
             steps: vec![
                 // A letter or digit glued to an opening guillemet or low quote, and a closing guillemet glued to a
@@ -1388,15 +1539,24 @@ fn build_rules() -> Vec<Rule> {
                 //   `[ \t]`                       with at least one space or tab somewhere,
                 // so that «Это(пример (вложенный))и» becomes «Это (пример (вложенный)) и».
                 tpl(
-                    r"([А-ЯЁа-яё])\(((?:[^()\n]|\([^()\n]*\))*[ \t](?:[^()\n]|\([^()\n]*\))*)\)",
+                    r"([А-ЯЁЄІЇҐа-яёєіїґ])\(((?:[^()\n]|\([^()\n]*\))*[ \t](?:[^()\n]|\([^()\n]*\))*)\)",
                     "${1} (${2})",
                 ),
                 tpl(
-                    r"\(((?:[^()\n]|\([^()\n]*\))*[ \t](?:[^()\n]|\([^()\n]*\))*)\)([А-ЯЁа-яё])",
+                    r"\(((?:[^()\n]|\([^()\n]*\))*[ \t](?:[^()\n]|\([^()\n]*\))*)\)([А-ЯЁЄІЇҐа-яёєіїґ])",
+                    "(${1}) ${2}",
+                ),
+                // The same after or before a Latin word of two letters at least, so that «f(x, y)» stays a function.
+                tpl(
+                    r"(\p{Latin}{2})\(((?:[^()\n]|\([^()\n]*\))*[ \t](?:[^()\n]|\([^()\n]*\))*)\)",
+                    "${1} (${2})",
+                ),
+                tpl(
+                    r"\(((?:[^()\n]|\([^()\n]*\))*[ \t](?:[^()\n]|\([^()\n]*\))*)\)(\p{Latin}{2})",
                     "(${1}) ${2}",
                 ),
                 // A list number or letter at a line start, glued to the text after its bracket: «1)Текст», «а)текст».
-                tpl(r"(?m)^([0-9]{1,2}|[а-яa-z])\)([А-ЯЁа-яё])", "${1}) ${2}"),
+                tpl(r"(?m)^([0-9]{1,2}|[а-яa-z])\)(\p{L})", "${1}) ${2}"),
             ],
         },
         Rule {
@@ -1407,7 +1567,7 @@ fn build_rules() -> Vec<Rule> {
             // the full stop goes after the closing quote. The function keeps abbreviations such as «т. д.» and «др.»,
             // whose dot belongs to the word.
             // ChkTeX Rule 38 in its Russian form: the full stop goes after the closing quotation mark.
-            scope: Scope::Russian,
+            scope: Scope::Pages(&["ru", "uk"]),
             kind: Kind::Replace,
             steps: vec![func(r"(\p{L}+|\d)\.([»“]+)\.?", period_quote_replacement)],
         },
@@ -1448,7 +1608,7 @@ fn build_rules() -> Vec<Rule> {
             hint: "убрать повторённые знаки: «,,» → «,», «;;» → «;» и «?», «!», «…» по обе стороны кавычки.",
             class: Punct, presets: FROM_PUNCT,
             // ChkTeX Rule 38: doubled marks on both sides of a closing quotation mark.
-            scope: Scope::Cyrillic,
+            scope: Scope::International,
             kind: Kind::Replace,
             steps: vec![
                 tpl(r",{2,}", ","),
@@ -1481,7 +1641,7 @@ fn build_rules() -> Vec<Rule> {
             hint: "убрать пробелы перед знаками препинания и внутри скобок: «слово , ( так )» → «слово, (так)».",
             class: Space, presets: FROM_PUNCT,
             // ChkTeX Rules 26 and 37: no space before punctuation or inside brackets.
-            scope: Scope::Russian,
+            scope: Scope::Pages(&["ru", "uk"]),
             kind: Kind::Replace,
             steps: vec![
                 // Spaces before a comma, full stop, semicolon, colon, !, ?, ellipsis, or a closing bracket/quote.
@@ -1491,32 +1651,60 @@ fn build_rules() -> Vec<Rule> {
             ],
         },
         Rule {
+            id: "space_before_punct_english", group: G_PUNCT, title: "Убрать пробелы перед знаками и внутри скобок (английский)",
+            hint: "убрать пробелы перед знаками препинания и внутри скобок и кавычек: «word , ( so )» → «word, (so)», \
+                «“ yes ”» → «“yes”».",
+            class: Space, presets: FROM_PUNCT,
+            // The English form of `space_before_punct`, whose «“» is a Russian closing quote but an English opening
+            // one. A full stop, comma, or other sign loses the space before it only if a space, a closing mark, or
+            // the line end follows, so that «.NET» and «:-)» keep theirs.
+            scope: Scope::English,
+            kind: Kind::Replace,
+            steps: vec![
+                // A comma or semicolon spaced before and glued after, between two words: «youth ,fervour».
+                tpl(r"(\p{L})[ \t]+([,;])(\p{L})", "${1}${2} ${3}"),
+                tpl(r"(?m)[ \t]+([,.;:!?]+)([\s”’)\]]|$)", "${1}${2}"),
+                tpl(r"[ \t]+([)\]”])", "${1}"),
+                tpl(r"([(\[“])[ \t]+", "${1}"),
+            ],
+        },
+        Rule {
             id: "space_after_punct", group: G_PUNCT, title: "Добавить пробел после знаков препинания", class: Space,
             hint: "добавить пробел после знака препинания: «слово,слово» → «слово, слово».",
             presets: FROM_PUNCT,
-            scope: Scope::Cyrillic,
+            scope: Scope::International,
             kind: Kind::Replace,
             steps: vec![
                 // A comma, semicolon, !, or ? glued to a Cyrillic letter: «"Привет",мир» → «"Привет", мир». Latin
                 // letters are left alone so that URLs such as «page?id=1» survive. Babel macros such as `",` are
                 // safe when `protect_babel_quotes` is on: protected text is skipped by every rule.
-                tpl(r"([,;!?])([А-ЯЁа-яё])", "${1} ${2}"),
+                tpl(r"([,;!?])([А-ЯЁЄІЇҐа-яёєіїґ])", "${1} ${2}"),
+                // The same before a Latin word, more cautiously: two letters on either side, and «?» only before
+                // a capitalised word, so that «page?id=1» and «AT&T,Inc» typed without spaces stay as they are.
+                tpl(r"(\p{L}{2})([,;!])(\p{Latin}{2})", "${1}${2} ${3}"),
+                tpl(r"(\p{L}{2}\?)(\p{Lu}\p{Ll})", "${1} ${2}"),
                 // A colon between a letter or digit and a Cyrillic letter («Шурупчики:начало»), but not «12:30».
-                tpl(r"([\p{L}\d]):([А-ЯЁа-яё])", "${1}: ${2}"),
+                tpl(r"([\p{L}\d]):([А-ЯЁЄІЇҐа-яёєіїґ])", "${1}: ${2}"),
+                // A colon between two Latin words, «Screws:the beginning»; «localhost:8080» and «std::vector»
+                // have no letters on both sides.
+                tpl(r"(\p{L}{2}):(\p{Latin}{2})", "${1}: ${2}"),
                 // A full stop after two lower-case letters glued to a capital: a missing space between sentences.
                 // Two letters are required so that initials («А.С.») are not split here.
-                tpl(r"([а-яё]{2})\.([А-ЯЁ])", "${1}. ${2}"),
+                tpl(r"([а-яёєіїґ]{2})\.([А-ЯЁЄІЇҐ])", "${1}. ${2}"),
+                tpl(r"(\p{Latin}\p{Ll})\.(\p{Lu}\p{Ll})", "${1}. ${2}"),
                 // A full stop, comma, semicolon, colon, «!», or «?» after two lower-case Cyrillic letters, glued to a
                 // digit: «Всё.453-им» → «Всё. 453-им», «рис.3» → «рис. 3». Digits on both sides («1,5», «12:30»)
                 // are never touched, and two letters again spare single-letter abbreviations.
-                tpl(r"([а-яё]{2}[.,;:!?])(\d)", "${1} ${2}"),
+                tpl(r"([а-яёєіїґ]{2}[.,;:!?])(\d)", "${1} ${2}"),
+                // The same after a Latin word, without the colon: «localhost:8080» is an address.
+                tpl(r"(\p{Latin}\p{Ll}[.,;!?])(\d)", "${1} ${2}"),
             ],
         },
         Rule {
             id: "percent_thin_space", group: G_PUNCT, title: "Тонкий неразрывный пробел перед «%»: «69\u{202F}%»",
             hint: "поставить узкий неразрывный пробел перед «%»: «69%» → «69\\,%».",
             class: Space, presets: FROM_SPACES,
-            scope: Scope::Cyrillic,
+            scope: Scope::Pages(&["ru", "uk", "fr"]),
             kind: Kind::Replace,
             steps: vec![
                 // A digit, any ordinary or no-break spaces (possibly none), and «%».
@@ -1525,6 +1713,52 @@ fn build_rules() -> Vec<Rule> {
                 tpl(r"[ \t\u{A0}]+%", "\u{202F}%"),
                 // LaTeX input keeps the escaped percent `\%`: «5 \%» → «5\,\%».
                 tpl(r"(\d)[ \t\u{A0}]*\\%", "${1}\u{202F}\\%"),
+            ],
+        },
+        Rule {
+            id: "percent_english", group: G_PUNCT, title: "Без пробела перед «%» (английский): «69 %» → «69%»",
+            hint: "убрать пробел перед знаком процента, как принято в английском: «69 %» → «69%».",
+            class: Space, presets: FROM_SPACES,
+            // English sets the percent sign close up to the number (Chicago, GOV.UK), unlike French and Russian.
+            scope: Scope::English,
+            kind: Kind::Replace,
+            steps: vec![tpl(r"(\d)[ \t\u{A0}\u{2009}\u{202F}]+(%)", "${1}${2}")],
+        },
+        Rule {
+            id: "french_punct_spaces", group: G_PUNCT, title: "Пробелы у знаков по-французски: «mot ; mot», «mot : mot», « mot »",
+            hint: "расставить пробелы по французским правилам: узкий неразрывный перед «;», «!», «?», обычный \
+                неразрывный перед «:» и внутри «ёлочек», никакого — перед «,» и «.»: «Quoi?» → «Quoi\\,?», «« oui »» → \
+                ««~oui~»», «note :» → «note~:».",
+            class: Space, presets: FROM_PUNCT,
+            // The Lexique of the Imprimerie nationale (table «Espaces et signes de ponctuation»): «;», «!», «?» take a
+            // fine (narrow) no-break space before them; the colon and the closing guillemet a word-wide no-break
+            // space before, the opening guillemet one after; the comma, the full stop, and the brackets none.
+            // Jacques André (table 1) has a fine space inside the guillemets «en première approximation», the Belgian
+            // Idelux guide a word-wide one before all four double signs; the Lexique is followed here. Each sign is
+            // spaced only if a space, a closing mark, or the line end follows it, so that «page?id=1», «12:30», and
+            // «http://» are left alone.
+            scope: Scope::French,
+            kind: Kind::Replace,
+            steps: vec![
+                // No space before a comma or full stop, after an opening bracket, or before a closing one; a comma
+                // spaced before and glued after, between two words («jeunesse ,fougue»), is turned round.
+                tpl(r"(\p{L})[ \t\u{A0}\u{202F}]+,(\p{L})", "${1}, ${2}"),
+                tpl(r"(?m)[ \t\u{A0}\u{202F}]+([,.]+)([\s»”’)\]]|$)", "${1}${2}"),
+                tpl(r"([(\[])[ \t\u{A0}\u{202F}]+", "${1}"),
+                tpl(r"[ \t\u{A0}\u{202F}]+([)\]])", "${1}"),
+                // A word-wide no-break space inside the guillemets.
+                tpl(r"«[ \t\u{A0}\u{202F}]*([^\s»])", "«\u{A0}${1}"),
+                tpl(r"([^\s«])[ \t\u{A0}\u{202F}]*»", "${1}\u{A0}»"),
+                // A narrow no-break space before «;», «!», «?» (and their runs, «?!»). The semicolon of a character
+                // entity typed as text, «&quot;», is no punctuation: the first alternative takes the entity whole, so
+                // that `french_spaced_mark` can leave it be.
+                func(
+                    r"(?m)(&[A-Za-z]+|&#\d+)?([^\s;!?])[ \t\u{A0}\u{202F}]*([;!?]+)([\s»”’)\].,…]|$)",
+                    french_spaced_mark,
+                ),
+                // A word-wide no-break space before the colon, except in a time typed with a space, «23: 58», which
+                // is the business of the time rules rather than a colon of the sentence.
+                func(r"(?m)([^\s:])[ \t\u{A0}\u{202F}]*:([\s»”’)\]]|$)(\d?)", french_spaced_colon),
             ],
         },
         // ── 3. Proofreading ──────────────────────────────────────────────────────────────────────────────────────
@@ -1578,6 +1812,32 @@ fn build_rules() -> Vec<Rule> {
                 tpl(r"(?i)([0-9])-?т?ь?юю\b", "${1}-ю"),
                 tpl(r"(?i)([0-9])-?т?ь?ее\b", "${1}-е"),
                 tpl(r"(?i)([0-9])-?т?ии\b", "${1}-и"),
+            ],
+        },
+        Rule {
+            id: "english_ordinals", group: G_PROOF, title: "Английские порядковые: «6-th» → «6th», «21th» → «21st»",
+            hint: "исправить окончание английского порядкового числительного и убрать дефис: «6-th» → «6th», «21th» → \
+                «21st», «12nd» → «12th».",
+            class: Word, presets: FROM_PROOF,
+            // The suffix follows the last digits: 1 → st, 2 → nd, 3 → rd, except 11, 12, 13 → th; all others → th.
+            // Butterick («Ordinals»): no superscript, so the suffix stays on the line.
+            scope: Scope::English,
+            kind: Kind::Replace,
+            steps: vec![func(r"\b(\d+)[-\u{2011}]?((?i:st|nd|rd|th))\b", english_ordinal)],
+        },
+        Rule {
+            id: "french_ordinals", group: G_PROOF, title: "Французские порядковые: «2ème» → «2e», «1ère» → «1re», «XIXème» → «XIXe»",
+            hint: "исправить сокращение французского порядкового числительного: «2ème», «2è», «2ième» → «2e», «1ère» → \
+                «1re», «1ier» → «1er», «XIXème» → «XIXe».",
+            class: Word, presets: FROM_PROOF,
+            // Jacques André, «Abréviations», and the Idelux guide: 1er, 1re, 2e, XIXe, never 1ère, 2ème, 2è, 2ième.
+            // «1ème» is left alone: «1er» or «1re» depends on the gender of the noun.
+            scope: Scope::French,
+            kind: Kind::Replace,
+            steps: vec![
+                tpl(r"\b1-?(?:ère|ere|ière|iere)(s?)\b", "1re${1}"),
+                tpl(r"\b1-?(?:ier)(s?)\b", "1er${1}"),
+                func(r"\b(\d+|[IVXLCDM]+)-?(?:ème|eme|ième|ieme|è)(s?)\b", french_ordinal),
             ],
         },
         Rule {
@@ -1705,6 +1965,56 @@ fn build_rules() -> Vec<Rule> {
             ],
         },
         Rule {
+            id: "etc_abbreviations_uk", group: G_PROOF, title: "«і тд.», «і т.ін», «та ін» → «і т. д.», «і т. ін.», «та ін.»",
+            hint: "исправить украинские сокращения: «і тд.» → «і т. д.», «і т.ін» → «і т. ін.», «та ін» → «та ін.».",
+            class: Word, presets: FROM_PROOF,
+            // The Ukrainian counterparts of `etc_abbreviations`, with the same narrow space inside.
+            scope: Scope::Ukrainian,
+            kind: Kind::Replace,
+            steps: vec![
+                tpl(r"\b([іІ][ \t\u{A0}]+)т\.?[ \t\u{A0}\u{202F}]*(д|п|ін)\b\.{0,2}", "${1}т.\u{202F}${2}."),
+                tpl(r"\b([тТ]а[ \t\u{A0}]+)ін\b\.?", "${1}ін."),
+            ],
+        },
+        Rule {
+            id: "french_abbreviations", group: G_PROOF, title: "Французские сокращения: «c.a.d.» → «c.-à-d.», «Mme.» → «Mme»",
+            hint: "исправить французские сокращения: «c.a.d.», «c-à-d» → «c.-à-d.»; «Mme.», «Mlle.» перед именем → \
+                «Mme», «Mlle» (сокращения по последней букве пишутся без точки).",
+            class: Word, presets: FROM_PROOF,
+            // Jacques André, «Abréviations»: «c.-à-d.» (not «c.a.d»); «Mme», «Mlle», «Mmes», «Mlles» end with the
+            // last letter of the word and take no full stop. The full stop is removed only before a capital, so that
+            // a sentence ending with the abbreviation keeps its stop.
+            scope: Scope::French,
+            kind: Kind::Replace,
+            steps: vec![
+                tpl(r"\b([cC])(?:\.-|\.|-)[ \t]?[aà](?:\.|-)[ \t]?d\b\.?", "${1}.-à-d."),
+                tpl(r"\b(Mmes?|Mlles?)\.([ \t\u{A0}]+\p{Lu})", "${1}${2}"),
+            ],
+        },
+        Rule {
+            id: "title_stops_british", group: G_PROOF, title: "«Mr.», «Dr.» → «Mr», «Dr» (британский)",
+            hint: "предложить убрать точку после сокращения, оканчивающегося последней буквой слова, как принято в \
+                британском английском: «Mr. Smith» → «Mr Smith», «Dr. Jones» → «Dr Jones».",
+            class: Word, presets: FROM_PROOF,
+            // Oxford (Hart's Rules): a contraction that ends with the last letter of the word takes no full stop
+            // (Mr, Mrs, Dr, St), a truncation does (Prof., Rev.). Only before a capitalised word, so that a
+            // sentence ending with «Dr.» is spared. Only for British English (see `BRITISH_RULES`).
+            scope: Scope::English,
+            kind: Kind::Ambiguous,
+            steps: vec![tpl(r"\b(Mr|Mrs|Ms|Mx|Dr|St|Revd)\.([ \t\u{A0}]+\p{Lu})", "${1}${2}")],
+        },
+        Rule {
+            id: "title_stops_american", group: G_PROOF, title: "«Mr», «Dr» → «Mr.», «Dr.» (американский)",
+            hint: "предложить точку после сокращённых обращений, как принято в американском английском: «Mr Smith» → \
+                «Mr. Smith», «Dr Jones» → «Dr. Jones».",
+            class: Word, presets: FROM_PROOF,
+            // American usage puts a full stop after every such abbreviation (Chicago). Only before a capitalised
+            // word. Only for American English (see `AMERICAN_RULES`).
+            scope: Scope::English,
+            kind: Kind::Ambiguous,
+            steps: vec![tpl(r"\b(Mr|Mrs|Ms|Mx|Dr|St)([ \t\u{A0}]+\p{Lu})", "${1}.${2}")],
+        },
+        Rule {
             id: "internet_lowercase", group: G_PROOF, title: "«Интернет» → «интернет» в середине предложения", class: Word,
             hint: "писать «интернет» со строчной в середине предложения: «в Интернете» → «в интернете».",
             presets: STRICT_ONLY,
@@ -1752,10 +2062,13 @@ fn build_rules() -> Vec<Rule> {
             class: Space, presets: FROM_SPACES,
             // The real one-letter words «а, в, и, к, о, с, у, я» and the vowel-extended prepositions «во», «со», «ко»,
             // «об», «обо», as whole words in any case, followed by spaces. Particles «б», «ж» are not here: they
-            // attach to the previous word (see `nbsp_particles`).
-            scope: Scope::Russian,
+            // attach to the previous word (see `nbsp_particles`). A letter after an apostrophe ends a word rather than
+            // standing alone, although `\b` sees a boundary there: «прислів’я з», «д’Артаньян», so the optional first
+            // group takes the apostrophe and `short_word_nbsp` then leaves the match be. It consumes nothing but the
+            // apostrophe, so that «и в лесу» still binds both words.
+            scope: Scope::Pages(&["ru", "uk"]),
             kind: Kind::Replace,
-            steps: vec![tpl(r"(?i)\b(а|в|и|к|о|с|у|я|во|со|ко|об|обо)[ \t]+", "${1}\u{A0}")],
+            steps: vec![func(r"(?i)([’'])?\b(а|в|и|к|о|с|у|я|во|со|ко|об|обо)[ \t]+", short_word_nbsp)],
         },
         Rule {
             id: "nbsp_prepositions", group: G_NBSP, title: "Привязка предлогов к словам и числам: на, до, за, по, от, из, но…",
@@ -1772,6 +2085,25 @@ fn build_rules() -> Vec<Rule> {
                 tpl(r#"(^|[\s(«„"])((?i:то))[ \t]+((?i:есть|ли|и)\b)"#, "${1}${2}\u{A0}${3}"),
                 // «то» after a comma opens the main clause: «Если он придёт, то мы уйдём».
                 tpl(r"(,[ \t]+)((?i:то))[ \t]+", "${1}${2}\u{A0}"),
+            ],
+        },
+        Rule {
+            id: "nbsp_prepositions_uk", group: G_NBSP, title: "Привязка украинских предлогов и союзов: з, і, й, від, до, на, під, та, але…",
+            hint: "поставить неразрывный пробел после коротких украинских предлогов и союзов: «від села» → \
+                «від~села», «з тобою» → «з~тобою», «та він» → «та~він».",
+            class: Space, presets: FROM_SPACES,
+            // The Ukrainian counterpart of `nbsp_prepositions`; the one-letter words shared with Russian («в», «у»,
+            // «а», «о», «я») are in `nbsp_short_words`.
+            scope: Scope::Ukrainian,
+            kind: Kind::Replace,
+            steps: vec![
+                tpl(
+                    r"(?i)\b(від|до|по|за|на|під|над|при|про|без|для|між|але|та|чи|з-за|з-під|із-за|із-під|з-над|з-поміж|з-понад)[ \t]+",
+                    "${1}\u{A0}",
+                ),
+                // The one-letter «з», «й», «і» and «зі», «із», only after a space, a line start, or an opening mark:
+                // after a hyphen «й» is the ending of «3-й».
+                tpl(r#"(?im)(^|[\s(«„"—])(з|й|і|зі|із)[ \t]+"#, "${1}${2}\u{A0}"),
             ],
         },
         Rule {
@@ -1794,9 +2126,9 @@ fn build_rules() -> Vec<Rule> {
             id: "nbsp_ne_ni", group: G_NBSP, title: "Привязать «не», «ни» к следующему слову", class: Space,
             hint: "привязать «не» и «ни» к следующему слову: «не знаю» → «не~знаю».",
             presets: FROM_SPACES,
-            scope: Scope::Russian,
+            scope: Scope::Pages(&["ru", "uk"]),
             kind: Kind::Replace,
-            steps: vec![tpl(r"(?i)\b(не|ни)[ \t]+", "${1}\u{A0}")],
+            steps: vec![tpl(r"(?i)\b(не|ни|ні)[ \t]+", "${1}\u{A0}")],
         },
         Rule {
             id: "nbsp_particles", group: G_NBSP, title: "Привязать «бы», «ли», «же» к предыдущему слову",
@@ -1804,9 +2136,9 @@ fn build_rules() -> Vec<Rule> {
             class: Space, presets: FROM_SPACES,
             // A letter or digit, spaces, the particle as a whole word: the particle is attached to the word before
             // it. A hyphenated particle («он-то») has no space and is not matched.
-            scope: Scope::Russian,
+            scope: Scope::Pages(&["ru", "uk"]),
             kind: Kind::Replace,
-            steps: vec![tpl(r"([\p{L}\d])[ \t]+((?i:бы|б|ли|ль|же|ж))\b", "${1}\u{A0}${2}")],
+            steps: vec![tpl(r"([\p{L}\d])[ \t]+((?i:бы|би|б|ли|ль|же|ж))\b", "${1}\u{A0}${2}")],
         },
         Rule {
             id: "nbsp_dash", group: G_NBSP, title: "Неразрывный пробел перед тире", class: Space, presets: FROM_SPACES,
@@ -1830,13 +2162,32 @@ fn build_rules() -> Vec<Rule> {
             kind: Kind::Replace,
             steps: vec![
                 // «А. С. Пушкин»: two narrow no-break spaces. `[ \t]*` also accepts «А.С.Пушкин» without spaces.
-                tpl(r"\b([А-ЯЁ]\.)[ \t]*([А-ЯЁ]\.)[ \t]*([А-ЯЁ][а-яё]+)", "${1}\u{202F}${2}\u{202F}${3}"),
+                tpl(r"\b([А-ЯЁЄІЇҐ]\.)[ \t]*([А-ЯЁЄІЇҐ]\.)[ \t]*([А-ЯЁЄІЇҐ][а-яёєіїґ]+)", "${1}\u{202F}${2}\u{202F}${3}"),
                 // «Пушкин А. С.»: a no-break space after the surname, a narrow one between the initials.
-                tpl(r"([А-ЯЁ][а-яё]+)[ \t]+([А-ЯЁ]\.)[ \t]*([А-ЯЁ]\.)", "${1}\u{A0}${2}\u{202F}${3}"),
+                tpl(r"([А-ЯЁЄІЇҐ][а-яёєіїґ]+)[ \t]+([А-ЯЁЄІЇҐ]\.)[ \t]*([А-ЯЁЄІЇҐ]\.)", "${1}\u{A0}${2}\u{202F}${3}"),
                 // «А. Пушкин»: a narrow no-break space.
-                tpl(r"\b([А-ЯЁ]\.)[ \t]*([А-ЯЁ][а-яё]+)", "${1}\u{202F}${2}"),
+                tpl(r"\b([А-ЯЁЄІЇҐ]\.)[ \t]*([А-ЯЁЄІЇҐ][а-яёєіїґ]+)", "${1}\u{202F}${2}"),
                 // «Пушкин А.»: a no-break space.
-                tpl(r"([А-ЯЁ][а-яё]+)[ \t]+([А-ЯЁ]\.)", "${1}\u{A0}${2}"),
+                tpl(r"([А-ЯЁЄІЇҐ][а-яёєіїґ]+)[ \t]+([А-ЯЁЄІЇҐ]\.)", "${1}\u{A0}${2}"),
+            ],
+        },
+        Rule {
+            id: "nbsp_initials_latin", group: G_NBSP, title: "Инициалы латиницей: «D. E. Knuth»",
+            hint: "соединить инициалы узким пробелом, а с фамилией — неразрывным: «D. E. Knuth» → «D.\\,E.~Knuth».",
+            class: Space, presets: FROM_SPACES,
+            // The Latin counterpart of `nbsp_initials`, more cautious: only an existing space after a single
+            // capital and its full stop is changed, none is inserted into «U.S.». Bringhurst (2.1.5): «W.B. Yeats»
+            // wants a hair space, a thin space, or none between the initials and a word space after the last; that
+            // word space must not break (Jacques André: «D._Knuth»; the TeXbook: «D.~E. Knuth»). Between two
+            // initials the space becomes narrow and unbreakable; before a capitalised word, a word-wide no-break
+            // space. A sentence ending with a capital («the U.S. Then») is thus merely held to the next word. The
+            // first step runs twice, since a match ending on the next initial («J. R. R.») hides its space.
+            scope: Scope::Latin,
+            kind: Kind::Replace,
+            steps: vec![
+                tpl(r"\b(\p{Lu}\.)[ \t\u{A0}]+(\p{Lu}\.)", "${1}\u{202F}${2}"),
+                tpl(r"\b(\p{Lu}\.)[ \t\u{A0}]+(\p{Lu}\.)", "${1}\u{202F}${2}"),
+                tpl(r"\b(\p{Lu}\.)[ \t]+(\p{Lu}\p{Ll})", "${1}\u{A0}${2}"),
             ],
         },
         Rule {
@@ -1850,7 +2201,7 @@ fn build_rules() -> Vec<Rule> {
             //                           end, a character that is no digit, space, or hyphen, or a space followed by
             //                           no digit. So «495 123 45 67» (a phone) and «5 100-метровых» are left alone.
             // The spaces between the groups become narrow no-break spaces; see `spaced_numbers` for the doubtful rest.
-            scope: Scope::Cyrillic,
+            scope: Scope::International,
             kind: Kind::Replace,
             steps: vec![func(
                 r"(^|[^\d\p{L}.,+\-])(\d{1,3})((?:[ \t\u{A0}\u{2009}\u{202F}]\d{3})+)($|[^\d \t\u{A0}\u{2009}\u{202F}\-]|[ \t\u{A0}\u{2009}\u{202F}](?:[^\d]|$))",
@@ -1898,7 +2249,7 @@ fn build_rules() -> Vec<Rule> {
             // tried in order and the closing `\b` makes the engine back off until a whole word matches, so «мм»,
             // «мкм», «кВт», and «ГБ» all decompose correctly. Only existing spaces are replaced: inserting a space
             // into «10Б» would spoil a school class name.
-            scope: Scope::Russian,
+            scope: Scope::Pages(&["ru", "uk"]),
             kind: Kind::Replace,
             steps: vec![
                 // «5 кв. м», «10 куб. см»: the number, the abbreviation, and the unit are tied together.
@@ -1906,7 +2257,29 @@ fn build_rules() -> Vec<Rule> {
                 // «кв. м» without a number.
                 tpl(r"\b((?i:кв|куб))\.[ \t]*(мм|см|дм|км|м)\b", "${1}.\u{A0}${2}"),
                 tpl(
-                    r"(\d)[ \t]+((?:мк|к|М|Г|Т|д|с|м|н)?(?:моль|атм|бит|пикс|dpi|lpi|ppi|Па|Дж|Гц|Кл|Вт|Зв|Ом|га|лм|лк|кд|пт|м|т|ц|с|г|л|Ф|А|В|Н|Б)|мин|сек|ч|КБ)\b",
+                    r"(\d)[ \t]+((?:мк|к|М|Г|Т|д|с|м|н)?(?:моль|атм|бит|пикс|dpi|lpi|ppi|Па|Дж|Гц|Кл|Вт|Зв|Ом|га|лм|лк|кд|пт|м|т|ц|с|г|л|Ф|А|В|Н|Б)|мин|сек|ч|хв|год|КБ)\b",
+                    "${1}\u{A0}${2}",
+                ),
+            ],
+        },
+        Rule {
+            id: "nbsp_units_latin", group: G_NBSP, title: "Единицы латиницей: «5 kg», «600dpi» → «600 dpi»",
+            hint: "привязать обозначение единицы к числу неразрывным пробелом и отделить слитное: «5 kg» → «5~kg», \
+                «600dpi» → «600~dpi», «14 h» → «14~h».",
+            class: Space, presets: FROM_SPACES,
+            // SI and Jacques André («2,34 kg», «1_A»): a space between the number and the unit symbol, which must
+            // not break. A space already there becomes a no-break one for any of the symbols listed; a symbol glued
+            // to the number gets one only if it has two letters or more and cannot be read otherwise («600dpi»,
+            // «5GB», but not «1990s» or «3D»). Single capitals that are often not units (A, B, K, L, N) are left out.
+            scope: Scope::Latin,
+            kind: Kind::Replace,
+            steps: vec![
+                tpl(
+                    r"\b(\d+(?:[.,]\d+)?)[ \t]+(km|cm|mm|µm|nm|m|kg|mg|g|t|ml|mL|cl|dl|l|s|ms|µs|ns|min|h|Hz|kHz|MHz|GHz|W|kW|MW|kWh|V|kV|mV|mA|Ω|kΩ|J|kJ|MJ|kcal|cal|kN|Pa|kPa|MPa|hPa|bar|mbar|mol|dB|kB|KB|MB|GB|TB|dpi|ppi|px|pt|mph|ha)\b",
+                    "${1}\u{A0}${2}",
+                ),
+                tpl(
+                    r"\b(\d+(?:[.,]\d+)?)(km|cm|mm|kg|mg|ml|mL|kHz|MHz|GHz|Hz|kW|kWh|MW|kV|mV|mA|kJ|kN|kPa|MPa|hPa|dB|kB|KB|MB|GB|TB|dpi|ppi|px|mph)\b",
                     "${1}\u{A0}${2}",
                 ),
             ],
@@ -1984,6 +2357,34 @@ fn build_rules() -> Vec<Rule> {
                     "${1}.\u{202F}${2}.\u{202F}${3}.",
                 ),
                 tpl(r"\b([Pp])\.[ \t\u{A0}\u{202F}]*([Ss])\b\.?", "${1}.\u{202F}${2}."),
+            ],
+        },
+        Rule {
+            id: "nbsp_abbreviations_uk", group: G_NBSP, title: "Украинские сокращения: «1999 р.», «XIX ст.», «т. ін.», «див. вище»",
+            hint: "поставить неразрывные пробелы в украинских сокращениях: «1999р.» → «1999~р.», «XIX ст.» → «XIX~ст.», \
+                «т.ін.» → «т.\\,ін.», «до н. е.» → «до~н.\\,е.», «див. вище» → «див.~вище», «стор. 21» → «стор.~21», \
+                «30 жовтня» → «30~жовтня».",
+            class: Space, presets: FROM_SPACES,
+            // The Ukrainian counterparts of `nbsp_dates`, `nbsp_abbreviations`, and `nbsp_references`, with their
+            // spaces: a word-wide no-break space between a number and its abbreviation, a narrow one inside a
+            // two-part abbreviation.
+            scope: Scope::Ukrainian,
+            kind: Kind::Replace,
+            steps: vec![
+                tpl(r"(\d)[ \t]*((?i:рр|р)\.)", "${1}\u{A0}${2}"),
+                tpl(r"(\d)[ \t]+((?i:рок(?:у|ів|ом|ами|ах|ам|и|і)?)\b)", "${1}\u{A0}${2}"),
+                tpl(r"([XIV])[ \t]*(ст\.)", "${1}\u{A0}${2}"),
+                tpl(r"\b([тТ])\.[ \t]*(д|п|ін|зв)\.", "${1}.\u{202F}${2}."),
+                tpl(r"([\p{L}\d])[ \t\u{A0}]+((?i:н))\.[ \t]*((?i:е))\.", "${1}\u{A0}${2}.\u{202F}${3}."),
+                // «див.» before any word; the numbering abbreviations («рис. 3», «с. 15», «ст. 5») before a number
+                // only, so that «XIX ст.» is not tied to the word after it.
+                tpl(r"\b(див)\.[ \t]+", "${1}.\u{A0}"),
+                tpl(r"\b(рис|мал|табл|розд|стор|іл|ілл|с|п|пп|т|ч|вип|ст)\.[ \t]*(\d)", "${1}.\u{A0}${2}"),
+                // A day and its month: «30 жовтня» → «30~жовтня».
+                tpl(
+                    r"\b(\d{1,2})[ \t]+(січня|лютого|березня|квітня|травня|червня|липня|серпня|вересня|жовтня|листопада|грудня)\b",
+                    "${1}\u{A0}${2}",
+                ),
             ],
         },
         Rule {
@@ -2085,6 +2486,61 @@ fn build_rules() -> Vec<Rule> {
                 ),
             ],
         },
+        Rule {
+            id: "nbsp_english", group: G_NBSP, title: "Неразрывные пробелы в английском: «Mr Smith», «Chapter 3», «p. 21», «© 2026», «Henry VIII»",
+            hint: "поставить неразрывный пробел после обращения, перед номером главы, рисунка, страницы, после «©» и \
+                перед порядковым римским числом: «Mr Smith» → «Mr~Smith», «Chapter 12» → «Chapter~12», «p. 21» → \
+                «p.~21», «© 2026» → «©~2026», «Henry VIII» → «Henry~VIII».",
+            class: Space, presets: FROM_SPACES,
+            // The TeXbook, chapter 14 (ties: «Chapter~12», «Mr.~Smith», «Louis~XIV»), and Butterick («Nonbreaking
+            // spaces»: after a reference mark, an honorific, «§», «¶», and «©»). The regnal numbers are II to XX,
+            // so that the pronoun «I» is never tied to the word before it.
+            scope: Scope::English,
+            kind: Kind::Replace,
+            steps: vec![
+                tpl(r"\b(Mr|Mrs|Ms|Mx|Dr|Prof|Rev|Revd|St|Capt|Col|Gen|Lt|Sgt|Sir|Dame|Lord|Lady)(\.?)[ \t]+(\p{Lu})", "${1}${2}\u{A0}${3}"),
+                tpl(
+                    r"(\b(?:Chapters?|Chap\.|Ch\.|ch\.|Sections?|Sect\.|Sec\.|Figures?|Figs?\.|figs?\.|Tables?|Tab\.|Equations?|Eqs?\.|eqs?\.|pages?|p\.|pp\.|Volumes?|Vols?\.|vols?\.|Nos?\.|nos?\.|Part|Appendix|Articles?|Art\.|art\.|lines?)|§§?|¶¶?)[ \t]+(\d|[IVXLC]+\b|[A-Z]\b)",
+                    "${1}\u{A0}${2}",
+                ),
+                // The short references written solid: «p.21» → «p.~21» (the one-letter «p.» escapes `space_after_punct`).
+                tpl(r"\b(p|pp|ch|Ch|fig|Fig|figs|Figs|eq|Eq|vol|Vol|no|No|sec|Sec)\.(\d)", "${1}.\u{A0}${2}"),
+                tpl(r"©[ \t]+(\d)", "©\u{A0}${1}"),
+                tpl(r"\b(\p{Lu}\p{Ll}+)[ \t]+(II|III|IV|V|VI|VII|VIII|IX|X|XI|XII|XIII|XIV|XV|XVI|XVII|XVIII|XIX|XX)\b", "${1}\u{A0}${2}"),
+            ],
+        },
+        Rule {
+            id: "nbsp_french", group: G_NBSP, title: "Неразрывные пробелы во французском: «M. Dupont», «p. 23», «XIXe siècle», «14 h 30»",
+            hint: "поставить неразрывный пробел после обращения и сокращения перед номером, в датах, веках, часах и \
+                перед порядковым римским числом: «M. Dupont» → «M.~Dupont», «fig. 3» → «fig.~3», «23 novembre 1990» → \
+                «23~novembre~1990», «XIXe siècle» → «XIXe~siècle», «14 h 30» → «14~h~30», «Louis XIV» → «Louis~XIV».",
+            class: Space, presets: FROM_SPACES,
+            // Jacques André, § 5.1.3 («Mme_Hugo, D._Knuth, t._vii, art._237, fig._3, Louis_xiv, 23_novembre_1990»,
+            // «9_h_14_min»), and the Idelux guide (a day and its month; a century and «siècle»). Spaces typed
+            // between the parts are made unbreakable; none is inserted into «14h30», which Belgian usage allows.
+            scope: Scope::French,
+            kind: Kind::Replace,
+            steps: vec![
+                tpl(r"\b(M\.|MM\.|Mmes?|Mlles?|Dr|Pr|Me|Mgr)[ \t]+(\p{Lu})", "${1}\u{A0}${2}"),
+                tpl(
+                    r"(\b(?:p|pp|t|art|fig|chap|vol|éd|tab|ann|ch)\.|\bn°|\bnos?\b|§)[ \t]+([\dIVXLCDMivxlcdm])",
+                    "${1}\u{A0}${2}",
+                ),
+                // The short references written solid: «p.15» → «p.~15».
+                tpl(r"\b(p|pp|t|art|fig|chap|vol)\.(\d)", "${1}.\u{A0}${2}"),
+                tpl(r"\b([IVXLCDM]+(?:e|er))[ \t]+(siècles?)\b", "${1}\u{A0}${2}"),
+                tpl(
+                    r"\b(\d{1,2}|1er)[ \t]+(janvier|février|mars|avril|mai|juin|juillet|août|septembre|octobre|novembre|décembre)\b",
+                    "${1}\u{A0}${2}",
+                ),
+                tpl(
+                    r"\b(janvier|février|mars|avril|mai|juin|juillet|août|septembre|octobre|novembre|décembre)[ \t]+(\d{4})\b",
+                    "${1}\u{A0}${2}",
+                ),
+                tpl(r"\b(\d{1,2})[ \t]+h[ \t]+(\d{2})\b", "${1}\u{A0}h\u{A0}${2}"),
+                tpl(r"\b(\p{Lu}\p{Ll}+)[ \t]+(II|III|IV|V|VI|VII|VIII|IX|X|XI|XII|XIII|XIV|XV|XVI|XVII|XVIII|XIX|XX)\b", "${1}\u{A0}${2}"),
+            ],
+        },
         // ── 5. Strict proofreading: ambiguous places, offered to the user as choices ─────────────────────────────────
         Rule {
             id: "merge_mixed_spaces", group: G_SPACES, title: "Несколько пробелов разного вида подряд → один",
@@ -2123,7 +2579,7 @@ fn build_rules() -> Vec<Rule> {
             // From preset 3 on: two dots are always doubtful, so the place is marked red and offered, never fixed.
             presets: FROM_PROOF,
             // ChkTeX Rule 11: two full stops are offered as an ellipsis.
-            scope: Scope::Cyrillic,
+            scope: Scope::International,
             kind: Kind::Ambiguous,
             steps: vec![
                 // Exactly two dots after anything but «?», «!», a dot, or a space: an ellipsis with a dot missing, or a
@@ -2139,7 +2595,7 @@ fn build_rules() -> Vec<Rule> {
             presets: STRICT_ONLY,
             // «Ты читал «Войну и мир»?» is right as it is, «он крикнул «Стой»!» probably not: the user decides.
             // ChkTeX Rule 38 in its Russian form: «?» and «!» after a quotation mark are offered inside it.
-            scope: Scope::Russian,
+            scope: Scope::Pages(&["ru", "uk"]),
             kind: Kind::Ambiguous,
             steps: vec![tpl(r"»([?!]+)", "${1}»")],
         },
@@ -2162,7 +2618,7 @@ fn build_rules() -> Vec<Rule> {
             // \(([^()\n]*[^\s()…])\)…   an opening bracket, text without brackets or a line break that does not end
             // in a space or an ellipsis, the closing bracket, and an ellipsis right after it (`ellipsis` has turned
             // «...» into «…» already). The ellipsis may belong to the bracket or to the whole sentence: asked.
-            scope: Scope::Russian,
+            scope: Scope::Pages(&["ru", "uk"]),
             kind: Kind::Ambiguous,
             steps: vec![tpl(r"\(([^()\n]*[^\s()…])\)…", "(${1}…)")],
         },
@@ -2173,11 +2629,14 @@ fn build_rules() -> Vec<Rule> {
             // ChkTeX Rule 36: for the cases `space_around_brackets` leaves alone, one word in brackets glued to a
             // Cyrillic word, «текст(пример)» or «(пример)текст». It may be a missing space or a deliberate
             // «студент(ка)».
-            scope: Scope::Cyrillic,
+            scope: Scope::International,
             kind: Kind::Ambiguous,
             steps: vec![
-                tpl(r"([А-ЯЁа-яё])\(([^()\s]+)\)", "${1} (${2})"),
-                tpl(r"\(([^()\s]+)\)([А-ЯЁа-яё])", "(${1}) ${2}"),
+                tpl(r"([А-ЯЁЄІЇҐа-яёєіїґ])\(([^()\s]+)\)", "${1} (${2})"),
+                tpl(r"\(([^()\s]+)\)([А-ЯЁЄІЇҐа-яёєіїґ])", "(${1}) ${2}"),
+                // Latin words of two letters at least: «text(example)», but not «f(x)».
+                tpl(r"(\p{Latin}{2})\(([^()\s]+)\)", "${1} (${2})"),
+                tpl(r"\(([^()\s]+)\)(\p{Latin}{2})", "(${1}) ${2}"),
             ],
         },
         Rule {
@@ -2241,7 +2700,7 @@ fn build_rules() -> Vec<Rule> {
             class: Space, presets: STRICT_ONLY,
             // Mixed runs of spaces are merged without asking by `merge_mixed_spaces`; here only the remaining doubt:
             // a no-break space before a closing quote or bracket ties nothing.
-            scope: Scope::Russian,
+            scope: Scope::Pages(&["ru", "uk"]),
             kind: Kind::Ambiguous,
             steps: vec![tpl(r"\u{A0}([»“)])", "${1}")],
         },
@@ -2264,7 +2723,7 @@ fn build_rules() -> Vec<Rule> {
             // five digits or more from the right and a fraction of five digits or more from the left, unless the number
             // is a part of something else: «+7…», «№ 12345», «ГОСТ 12345-78», «12:30», «1.2.3». Postcodes and phones
             // look alike, so every place is only offered.
-            scope: Scope::Cyrillic,
+            scope: Scope::Pages(&["ru", "uk", "fr"]),
             kind: Kind::Ambiguous,
             steps: vec![contextual(r"\d+(?:[.,]\d+)?", long_number_replacer)],
         },
@@ -2286,7 +2745,7 @@ fn build_rules() -> Vec<Rule> {
             class: Punct, presets: STRICT_ONLY,
             // «!?» with no further «!» or «?» on either side (so that «!!?» and «?!» are left alone). The usual order is
             // «?!», but an author who stresses the exclamation may write «!?» on purpose: hence only a proposal.
-            scope: Scope::Russian,
+            scope: Scope::Pages(&["ru", "uk"]),
             kind: Kind::Ambiguous,
             steps: vec![tpl(r"(?m)(^|[^!?])!\?($|[^!?])", "${1}?!${2}")],
         },
@@ -2295,7 +2754,7 @@ fn build_rules() -> Vec<Rule> {
             hint: "предложить один знак вместо удвоенного: «№№ 5, 6» → «№ 5, 6», «§§ 3–4» → «§ 3–4».",
             presets: STRICT_ONLY,
             // The doubled sign for the plural is old-fashioned; modern handbooks write a single sign before a list.
-            scope: Scope::Russian,
+            scope: Scope::Pages(&["ru", "uk"]),
             kind: Kind::Ambiguous,
             steps: vec![tpl(r"№№", "№"), tpl(r"§§", "§")],
         },
@@ -2326,6 +2785,21 @@ fn build_rules() -> Vec<Rule> {
             steps: vec![tpl(r"(?m)([\p{L}»“)])([ \t\u{A0}]+(?:а|но)(?:[\s,.;:!?…]|$))", "${1},${2}")],
         },
         Rule {
+            id: "english_closed_compounds", group: G_STRICT_AMB, title: "«some one», «any body», «some where» → «someone», «anybody», «somewhere»?",
+            hint: "предложить слитное написание: «some one» → «someone», «any body» → «anybody», «some where» → \
+                «somewhere»; «any one of them» и «no body was found» бывают правильными, поэтому только предложение.",
+            class: Word, presets: STRICT_ONLY,
+            // The English counterpart of `hyphen_to_libo`: the compound pronouns and adverbs written in two words.
+            // «No one» is correct in two words and is not offered; «some time» and «every one» are left out, being
+            // as often right as wrong.
+            scope: Scope::English,
+            kind: Kind::Ambiguous,
+            steps: vec![
+                tpl(r"\b((?i:any|some|every|no))[ \t]+((?i:body|where|thing))\b", "${1}${2}"),
+                tpl(r"\b((?i:any|some))[ \t]+((?i:one|how))\b", "${1}${2}"),
+            ],
+        },
+        Rule {
             id: "leftover_double_hyphens", group: G_SYMBOLS,
             hint: "заменить оставшиеся «--»: между цифрами — коротким тире («5--7» → «5–7»), между буквами — длинным.",
             title: "Оставшиеся «--»: между цифрами → «–», между буквами → «—»", class: Dash, presets: FROM_PUNCT,
@@ -2333,7 +2807,7 @@ fn build_rules() -> Vec<Rule> {
             // `number_range` the single hyphens, so here are the glued or half-glued «5--7», «слово--слово»,
             // «слово-- слово». Runs before the LaTeX markers of section 6, so that its dashes get `"---` and `"--~`.
             // ChkTeX Rule 8: double hyphens left over become the dash their place calls for.
-            scope: Scope::Russian,
+            scope: Scope::Pages(&["ru", "uk", "fr"]),
             kind: Kind::Replace,
             steps: vec![
                 // (\d)[ \t]*--[ \t]*(\d)   two numbers: an en dash without spaces, as in any range («5--7» → «5–7»).
@@ -2497,6 +2971,31 @@ fn build_rules() -> Vec<Rule> {
             steps: vec![flag(r"(?i)\b(?:инстагр|ф[эе]йсб)\p{L}*")],
         },
         Rule {
+            id: "spelling_ize_british", group: G_STRICT_FLAG, title: "«-ize» в британском тексте: «realize» → «realise»?",
+            hint: "подсветить слова на «-ize» («realize», «organization») в британском тексте: возможно, американское \
+                написание (оксфордская норма, впрочем, допускает «-ize»); «size», «seize», «prize» не подсвечиваются.",
+            class: Word, presets: FROM_PROOF,
+            // A word ending in «-ize» or one of its derivatives («-izes», «-ized», «-izing», «-izer», «-ization»,
+            // «-izable») is shown as a place to check, not changed: Oxford spelling, used by many British publishers,
+            // keeps «-ize», so the user decides. `ize_or_ise_flag` drops the words whose «-ize» is no suffix: «size»
+            // and its compounds, «seize», «prize», «maize». Only for British English (see `BRITISH_RULES`).
+            scope: Scope::English,
+            kind: Kind::Flag,
+            steps: vec![func(r"(?i)\b((\p{L}+)(iz)(?:e|es|ed|ing|er|ers|ation|ations|able))\b", ize_or_ise_flag)],
+        },
+        Rule {
+            id: "spelling_ise_american", group: G_STRICT_FLAG, title: "«-ise» в американском тексте: «realise» → «realize»?",
+            hint: "подсветить слова на «-ise» («realise», «organisation») в американском тексте: это британское \
+                написание; «paradise», «exercise», «advise», «surprise» не подсвечиваются.",
+            class: Word, presets: FROM_PROOF,
+            // The same for «-ise» in American English, which writes «-ize». Far more words end in an «-ise» that is
+            // no suffix («paradise», «advise», «exercise», «promise», «likewise»); `ize_or_ise_flag` drops them by
+            // their endings and by a list. Only for American English (see `AMERICAN_RULES`).
+            scope: Scope::English,
+            kind: Kind::Flag,
+            steps: vec![func(r"(?i)\b((\p{L}+)(is)(?:e|es|ed|ing|er|ers|ation|ations|able))\b", ize_or_ise_flag)],
+        },
+        Rule {
             id: "roman_numerals", group: G_STRICT_FLAG, title: "Римские цифры (не кириллица ли вместо латиницы?)",
             hint: "подсветить римские числа, чтобы проверить, не набраны ли они кириллицей: «ХХ век» (кириллические \
                 Х).",
@@ -2531,7 +3030,7 @@ fn build_rules() -> Vec<Rule> {
             hint: "подсветить три одинаковые буквы подряд: «длиннный» → опечатка.",
             presets: STRICT_ONLY,
             // The `regex` crate has no back-references, so «(.)\1\1» is spelt out for every Cyrillic letter.
-            scope: Scope::Cyrillic,
+            scope: Scope::International,
             kind: Kind::Flag,
             steps: vec![flag(&triple_letters_pattern())],
         },
@@ -2559,7 +3058,7 @@ fn build_rules() -> Vec<Rule> {
             // Every quotation mark, the TeX opening quotes from LaTeX input (U+E008) included, plus blank lines, at
             // which the nesting is reset; see `quote_nesting_checker`.
             // ChkTeX Rules 9, 10, 15, 17, 34: quotation marks without a partner or of the wrong level.
-            scope: Scope::Russian,
+            scope: Scope::Pages(&["ru", "uk"]),
             kind: Kind::Flag,
             steps: vec![stateful(r"\n[ \t]*\n|[«»„“”\u{E008}]", quote_nesting_checker)],
         },
@@ -2600,7 +3099,7 @@ fn build_rules() -> Vec<Rule> {
             id: "lone_numbering", group: G_STRICT_FLAG, title: "Нумерация «1)» посреди строки", class: Other,
             hint: "подсветить нумерацию «1)» посреди строки: возможно, это потерянный перевод строки.",
             presets: STRICT_ONLY,
-            scope: Scope::Russian,
+            scope: Scope::Pages(&["ru", "uk"]),
             kind: Kind::Flag,
             steps: vec![flag(r"[ \t\u{A0}](\d{1,2}\))")],
         },
@@ -2612,7 +3111,7 @@ fn build_rules() -> Vec<Rule> {
             // Typical of a text broken into lines by hand.
             scope: Scope::Cyrillic,
             kind: Kind::Flag,
-            steps: vec![flag(r"(?m)^([а-яё.,?!;:])")],
+            steps: vec![flag(r"(?m)^([а-яёєіїґ.,?!;:])")],
         },
         Rule {
             id: "double_asterisk", group: G_STRICT_FLAG, title: "Две звёздочки подряд «**»", class: Other,
@@ -2638,7 +3137,7 @@ fn build_rules() -> Vec<Rule> {
             // three digits glued to a hyphenated word («5 100-метровых»), or four and more digits. Group 1 is flagged;
             // the guard before it keeps out the tails of longer numbers. Numbers tied by `thousands_separator` or
             // `phone_numbers` have no-break spaces and are not matched.
-            scope: Scope::Russian,
+            scope: Scope::Pages(&["ru", "uk"]),
             kind: Kind::Flag,
             steps: vec![flag(r"(?:^|[^\d\p{L}.,+\-])(\d+[ \t]+(?:\d{1,2}\b|\d{3}-\p{L}+|\d{4,}))")],
         },
@@ -2698,7 +3197,7 @@ fn build_rules() -> Vec<Rule> {
             //                                (a month, and minutes as well): only such numbers read both ways;
             // (?:$|[^\d.,:]|[.,:](?:$|\D))   then no more digits, though a comma or a full stop may end the sentence.
             // «3.14» (no month 14) and «1.5» (one digit) are not flagged.
-            scope: Scope::Russian,
+            scope: Scope::Pages(&["ru", "uk"]),
             kind: Kind::Flag,
             steps: vec![flag(r"(?m)(?:^|[^\d.,:])((?:0?[1-9]|1\d|2[0-3])\.(?:0[1-9]|1[0-2]))(?:$|[^\d.,:]|[.,:](?:$|\D))")],
         },
@@ -2724,7 +3223,7 @@ fn build_rules() -> Vec<Rule> {
             // A hyphen ends a word, so «PDF-файл» is not flagged.
             scope: Scope::Cyrillic,
             kind: Kind::Flag,
-            steps: vec![flag(r"(?i)\p{L}*(?:[а-яё][a-z]|[a-z][а-яё])\p{L}*")],
+            steps: vec![flag(r"(?i)\p{L}*(?:[а-яёєіїґ][a-z]|[a-z][а-яёєіїґ])\p{L}*")],
         },
         Rule {
             id: "ruble_sign_latex", group: G_LATEX, title: "Знак «₽» в выводе LaTeX: нужен шрифт или пакет", class: Other,
@@ -2999,9 +3498,11 @@ fn strongest_space(caps: &Captures<'_>) -> String {
     ['\u{A0}', '\u{202F}', '\u{2009}'].into_iter().find(|c| run.contains(*c)).unwrap_or(' ').to_string()
 }
 
-/// `(?:ааа|ббб|…)` for every Cyrillic letter in both cases, widened to the whole word.
+/// `(?:ааа|ббб|…)` for every Cyrillic letter in both cases and every Latin lower-case one, widened to the whole word.
 fn triple_letters_pattern() -> String {
-    const LETTERS: &str = "абвгдеёжзийклмнопрстуфхцчшщъыьэюяАБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ";
+    // Ukrainian letters too, and Latin lower-case ones only: «III», «XXX», and «AAA» are written on purpose.
+    const LETTERS: &str = "абвгдеёжзийклмнопрстуфхцчшщъыьэюяАБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯєіїґЄІЇҐ\
+        abcdefghijklmnopqrstuvwxyz";
     let alternatives: Vec<String> = LETTERS.chars().map(|c| c.to_string().repeat(3)).collect();
     format!(r"\p{{L}}*(?:{})\p{{L}}*", alternatives.join("|"))
 }
@@ -3690,8 +4191,9 @@ fn triple_quotes_resolver() -> ContextualReplacer {
     })
 }
 
-/// Between two numbers, a spaced hyphen (one to three) or any dash, spaced or not: the numbers are groups 1 and 2.
-const SPACED_DASH_BETWEEN_NUMBERS: &str = r"(\d)(?:[ \t]+-{1,3}[ \t]+|[ \t]*[–‒—][ \t]*)(\d)";
+/// Between two numbers, a spaced hyphen (one to three), a double or triple hyphen spaced or not (the TeX «1453--1460»),
+/// or any dash, spaced or not: the numbers are groups 1 and 2.
+const SPACED_DASH_BETWEEN_NUMBERS: &str = r"(\d)(?:[ \t]+-{1,3}[ \t]+|[ \t]*-{2,3}[ \t]*|[ \t]*[–‒—][ \t]*)(\d)";
 
 /// English abbreviations, in lower case, after which a full stop does not end a sentence, or so seldom does that a
 /// missing wide space is the lesser evil: titles before a name, «vs.», «cf.», «et al.», «etc.», company forms. After
@@ -3950,8 +4452,37 @@ fn quote_role(ctx: &Ctx<'_>, start: usize, end: usize, at: usize) -> QuoteRole {
     }
 }
 
+/// The quotation marks of a language for `resolve_quote_line`: the pair of the odd nesting levels (1, 3, …) and that
+/// of the even ones, and the typographic quotes already in a line that open or close a level. English counts only its
+/// double quotes there: its closing single quote is also the apostrophe, so ‘…’ cannot be paired at a glance (that is
+/// left to `english_quote_levels`).
+struct QuoteStyle {
+    odd: (char, char),
+    even: (char, char),
+    opening: &'static str,
+    closing: &'static str,
+}
+
+impl QuoteStyle {
+    /// The mark that opens or closes the given nesting level.
+    const fn mark(&self, level: usize, opening: bool) -> char {
+        let pair = if level % 2 == 1 { self.odd } else { self.even };
+        if opening { pair.0 } else { pair.1 }
+    }
+}
+
+/// Russian and Ukrainian: «ёлочки» outside, „лапки“ inside.
+const RUSSIAN_QUOTES: QuoteStyle = QuoteStyle { odd: ('«', '»'), even: ('„', '“'), opening: "«„", closing: "»“" };
+/// French (Imprimerie nationale, Jacques André): « guillemets » outside, “anglais” inside.
+const FRENCH_QUOTES: QuoteStyle = QuoteStyle { odd: ('«', '»'), even: ('“', '”'), opening: "«“", closing: "»”" };
+/// British English: ‘single’ outside, “double” inside.
+const BRITISH_QUOTES: QuoteStyle = QuoteStyle { odd: ('‘', '’'), even: ('“', '”'), opening: "“", closing: "”" };
+/// American English: “double” outside, ‘single’ inside.
+const AMERICAN_QUOTES: QuoteStyle = QuoteStyle { odd: ('“', '”'), even: ('‘', '’'), opening: "“", closing: "”" };
+
 /// Weigh all quotes of the line `[start, end)` and return the replacement of each straight quote by its byte
-/// offset, or nothing if the line does not resolve unambiguously. The quotes are read left to right with a stack:
+/// offset, or nothing if the line does not resolve unambiguously. The marks are those of `style`; the description
+/// below names the Russian ones. The quotes are read left to right with a stack:
 /// a straight opening quote pushes a level and becomes «» on odd levels, „“ on even ones; a closing quote pops one.
 /// Existing typographic quotes push and pop as well, but stay as they are. The line resolves if no straight quote
 /// has an unknown role, none closes an empty stack, and none stays open — with one exception after the author's
@@ -3962,12 +4493,12 @@ fn quote_role(ctx: &Ctx<'_>, start: usize, end: usize, at: usize) -> QuoteRole {
 /// A line with exactly two straight quotes is a pair whatever their surroundings: a quote whose role is unknown (as
 /// in `сказал " привет " и`, spaces on both sides) opens if it is the first and closes if it is the second. With four,
 /// six, or more such quotes the pairing (one after another or nested?) cannot be told, and the line stays unresolved.
-fn resolve_quote_line(ctx: &Ctx<'_>, start: usize, end: usize) -> Vec<(usize, String)> {
+fn resolve_quote_line(ctx: &Ctx<'_>, start: usize, end: usize, style: &QuoteStyle) -> Vec<(usize, String)> {
     // The quotes of the line that are not protected: (byte offset, character).
     let quotes: Vec<(usize, char)> = ctx.text[start..end]
         .char_indices()
         .map(|(i, c)| (start + i, c))
-        .filter(|&(i, c)| matches!(c, '"' | '«' | '„' | '»' | '“') && !ctx.is_protected(i))
+        .filter(|&(i, c)| (c == '"' || style.opening.contains(c) || style.closing.contains(c)) && !ctx.is_protected(i))
         .collect();
     // A lone pair of straight quotes: the first of them opens, the second closes, unless their context says otherwise.
     let straight: Vec<usize> = quotes.iter().filter(|&&(_, c)| c == '"').map(|&(at, _)| at).collect();
@@ -3981,32 +4512,32 @@ fn resolve_quote_line(ctx: &Ctx<'_>, start: usize, end: usize) -> Vec<(usize, St
     let mut out = Vec::new();
     for (n, &(at, c)) in quotes.iter().enumerate() {
         match c {
-            '«' | '„' => stack.push(false),
-            '»' | '“' => {
-                stack.pop();
-            }
-            _ => match role(at) {
+            '"' => match role(at) {
                 QuoteRole::Unknown => return Vec::new(),
                 QuoteRole::Open => {
                     stack.push(true);
-                    out.push((at, glyph(stack.len(), true).to_string()));
+                    out.push((at, style.mark(stack.len(), true).to_string()));
                 }
                 QuoteRole::Close => {
                     let level = stack.len();
                     if stack.pop().is_none() {
                         return Vec::new();
                     }
-                    let mut closing = glyph(level, false).to_string();
+                    let mut closing = style.mark(level, false).to_string();
                     let last_straight = quotes[n + 1..].iter().all(|&(_, c)| c != '"');
                     if last_straight && !stack.is_empty() && stack.iter().all(|&straight| straight) {
                         while !stack.is_empty() {
-                            closing.push(glyph(stack.len(), false));
+                            closing.push(style.mark(stack.len(), false));
                             stack.pop();
                         }
                     }
                     out.push((at, closing));
                 }
             },
+            c if style.opening.contains(c) => stack.push(false),
+            _ => {
+                stack.pop();
+            }
         }
     }
     if stack.iter().any(|&straight| straight) { Vec::new() } else { out }
@@ -4016,6 +4547,26 @@ fn resolve_quote_line(ctx: &Ctx<'_>, start: usize, end: usize) -> Vec<(usize, St
 /// weighed by `resolve_quote_line`; every quote then takes its replacement, or stays straight if the line did not
 /// resolve (and goes to `quotes_unresolved`).
 fn quotes_resolver() -> ContextualReplacer {
+    quotes_resolver_in(&RUSSIAN_QUOTES)
+}
+
+/// The same for French (`french_quotes`): « » outside, “ ” inside.
+fn french_quotes_resolver() -> ContextualReplacer {
+    quotes_resolver_in(&FRENCH_QUOTES)
+}
+
+/// The same for British English (`quotes_british`): ‘ ’ outside, “ ” inside.
+fn british_quotes_resolver() -> ContextualReplacer {
+    quotes_resolver_in(&BRITISH_QUOTES)
+}
+
+/// The same for American English (`quotes_american`): “ ” outside, ‘ ’ inside.
+fn american_quotes_resolver() -> ContextualReplacer {
+    quotes_resolver_in(&AMERICAN_QUOTES)
+}
+
+/// The line-by-line replacer shared by the four rules above, with the marks of `style`.
+fn quotes_resolver_in(style: &'static QuoteStyle) -> ContextualReplacer {
     let mut line_start = usize::MAX;
     let mut resolved: Vec<(usize, String)> = Vec::new();
     Box::new(move |ctx: &Ctx<'_>, caps: &Captures<'_>| {
@@ -4024,7 +4575,7 @@ fn quotes_resolver() -> ContextualReplacer {
         if start != line_start {
             line_start = start;
             let end = ctx.text[at..].find('\n').map_or(ctx.text.len(), |i| at + i);
-            resolved = resolve_quote_line(ctx, start, end);
+            resolved = resolve_quote_line(ctx, start, end, style);
         }
         resolved.iter().find(|(pos, _)| *pos == at).map_or_else(|| caps[0].to_owned(), |(_, quote)| quote.clone())
     })
@@ -4080,6 +4631,166 @@ fn quote_levels_resolver() -> ContextualReplacer {
         }
         wrong.iter().find(|(pos, _)| *pos == at).map_or_else(|| caps[0].to_owned(), |(_, quote)| quote.to_string())
     })
+}
+
+/// The quotes of the line `[start, end)` that stand at the wrong level for `style`, with the mark they should have,
+/// by byte offset, for `quote_levels_british`, `quote_levels_american`, and the second step of `french_quotes`. Only
+/// the characters of `marks` are read. «“», «‘», «« » open a level; «”», «» » close one; «’» closes a level only if a
+/// «‘» opened it and no letter or digit follows, for otherwise it is an apostrophe («don’t», «the ’90s»). A line
+/// holding a straight double quote (the business of the `quotes_*` rules) or whose quotes do not balance is left alone.
+fn relevel_quote_line(ctx: &Ctx<'_>, start: usize, end: usize, style: &QuoteStyle, marks: &str) -> Vec<(usize, char)> {
+    let line = &ctx.text[start..end];
+    let mut stack: Vec<char> = Vec::new();
+    let mut out = Vec::new();
+    for (i, c) in line.char_indices() {
+        let at = start + i;
+        if ctx.is_protected(at) || (c != '"' && !marks.contains(c)) {
+            continue;
+        }
+        let next = line[i + c.len_utf8()..].chars().next();
+        let (level, opening) = match c {
+            '"' => return Vec::new(),
+            '“' | '‘' | '«' => {
+                stack.push(c);
+                (stack.len(), true)
+            }
+            '’' if stack.last() == Some(&'‘') && !next.is_some_and(char::is_alphanumeric) => {
+                stack.pop();
+                (stack.len() + 1, false)
+            }
+            '’' => continue,
+            _ => {
+                if stack.pop().is_none() {
+                    return Vec::new();
+                }
+                (stack.len() + 1, false)
+            }
+        };
+        let wanted = style.mark(level, opening);
+        if wanted != c {
+            out.push((at, wanted));
+        }
+    }
+    if stack.is_empty() { out } else { Vec::new() }
+}
+
+/// The contextual replacer around `relevel_quote_line`: each line is weighed on its first quote.
+fn relevel_replacer(style: &'static QuoteStyle, marks: &'static str) -> ContextualReplacer {
+    let mut line_start = usize::MAX;
+    let mut wanted: Vec<(usize, char)> = Vec::new();
+    Box::new(move |ctx: &Ctx<'_>, caps: &Captures<'_>| {
+        let at = caps.get(0).map_or(0, |m| m.start());
+        let start = ctx.text[..at].rfind('\n').map_or(0, |i| i + 1);
+        if start != line_start {
+            line_start = start;
+            let end = ctx.text[at..].find('\n').map_or(ctx.text.len(), |i| at + i);
+            wanted = relevel_quote_line(ctx, start, end, style, marks);
+        }
+        wanted.iter().find(|(pos, _)| *pos == at).map_or_else(|| caps[0].to_owned(), |(_, mark)| mark.to_string())
+    })
+}
+
+/// `quote_levels_british`: ‘ ’ outside, “ ” inside.
+fn british_quote_levels() -> ContextualReplacer {
+    relevel_replacer(&BRITISH_QUOTES, "“”‘’")
+}
+
+/// `quote_levels_american`: “ ” outside, ‘ ’ inside.
+fn american_quote_levels() -> ContextualReplacer {
+    relevel_replacer(&AMERICAN_QUOTES, "“”‘’")
+}
+
+/// The second step of `french_quotes`: « » outside, “ ” inside.
+fn french_quote_levels() -> ContextualReplacer {
+    relevel_replacer(&FRENCH_QUOTES, "«»“”")
+}
+
+/// The English ordinal suffix of a number (`english_ordinals`): «1st», «2nd», «3rd», but «11th», «12th», «13th», and
+/// «th» for the rest; the hyphen of «6-th» is dropped.
+fn english_ordinal(caps: &Captures<'_>) -> String {
+    let number = &caps[1];
+    let last_two = number.len().checked_sub(2).map_or(number, |from| &number[from..]);
+    let suffix = match (last_two, number.chars().last()) {
+        ("11" | "12" | "13", _) => "th",
+        (_, Some('1')) => "st",
+        (_, Some('2')) => "nd",
+        (_, Some('3')) => "rd",
+        _ => "th",
+    };
+    format!("{number}{suffix}")
+}
+
+/// A no-break space after a short word (`nbsp_short_words`), unless an apostrophe (group 1) stands before it: then the
+/// «я» of «прислів’я» is the end of a word, not the pronoun.
+fn short_word_nbsp(caps: &Captures<'_>) -> String {
+    if caps.get(1).is_some() { caps[0].to_owned() } else { format!("{}\u{A0}", &caps[2]) }
+}
+
+/// Words whose «-ize» is part of the root, not the Greek verbal suffix, in their base form (`spelling_ize_british`).
+/// Compounds of «size» («resize», «capsize», «oversize») are recognised by their ending.
+const IZE_ROOTS: [&str; 7] = ["seize", "prize", "maize", "baize", "assize", "bize", "belize"];
+
+/// Words whose «-ise» is part of the root, not the British spelling of «-ize», in their base form
+/// (`spelling_ise_american`); further ones are recognised by their endings in `ize_or_ise_flag`.
+const ISE_ROOTS: [&str; 48] = [
+    "advertise", "chemise", "cerise", "remise", "imprecise", "anise", "apprise", "arise", "chastise", "circumcise", "comprise", "compromise", "concise", "demise", "despise",
+    "elise", "enterprise", "excise", "expertise", "incise", "louise", "denise", "malaise", "merchandise", "mortise",
+    "paradise", "precise", "premise", "prise", "promise", "reprise", "rise", "sunrise", "moonrise", "uprise",
+    "surmise", "surprise", "treatise", "valise", "vise", "liaise", "porpoise", "tortoise", "turquoise", "therese",
+    "eloise", "highrise", "exorcise",
+];
+
+/// The flag of `spelling_ize_british` and `spelling_ise_american`: the word is shown (returned unchanged) unless its
+/// base form, the stem (group 2) with «-iz» or «-is» (group 3) and «e», is a root rather than a suffixed verb; then an
+/// empty string vetoes the flag. Group 1, the whole word, is what the flag marks. The base form is compared in lower
+/// case: «Size» and «SIZE» are spared alike.
+fn ize_or_ise_flag(caps: &Captures<'_>) -> String {
+    let base = format!("{}{}e", &caps[2], &caps[3]).to_lowercase();
+    let is_root = if base.ends_with("ize") {
+        base.ends_with("size") || IZE_ROOTS.contains(&base.as_str())
+    } else {
+        // «-wise» (likewise), «-oise» (noise), «-aise» (raise, praise), «-uise» (cruise, guise), «-vise» (advise,
+        // revise, improvise), «-rcise» (exercise), «-chise» (franchise): none of them is the suffix «-ise».
+        const ENDINGS: [&str; 7] = ["wise", "oise", "aise", "uise", "vise", "rcise", "chise"];
+        ENDINGS.iter().any(|ending| base.ends_with(ending)) || ISE_ROOTS.contains(&base.as_str())
+    };
+    if is_root { String::new() } else { caps[0].to_owned() }
+}
+
+/// The French ordinal abbreviation (`french_ordinals`): «2ème», «5-ième» → «2e», «5e», «XIXèmes» → «XIXes»; «1ème» is
+/// left as it is, since only the noun tells «1er» from «1re».
+fn french_ordinal(caps: &Captures<'_>) -> String {
+    if &caps[1] == "1" { caps[0].to_owned() } else { format!("{}e{}", &caps[1], &caps[2]) }
+}
+
+/// A narrow no-break space before «;», «!», «?» (`french_punct_spaces`), unless the match begins with a character
+/// entity typed as text (group 1), whose semicolon belongs to it.
+fn french_spaced_mark(caps: &Captures<'_>) -> String {
+    if caps.get(1).is_some() {
+        return caps[0].to_owned();
+    }
+    format!("{}\u{202F}{}{}", &caps[2], &caps[3], &caps[4])
+}
+
+/// A no-break space before a colon (`french_punct_spaces`), unless a digit stands before it and, after a space, another
+/// digit follows: «23: 58» is a time with a stray space.
+fn french_spaced_colon(caps: &Captures<'_>) -> String {
+    let before_is_digit = caps[1].chars().all(|c| c.is_ascii_digit());
+    if before_is_digit && !caps[3].is_empty() {
+        return caps[0].to_owned();
+    }
+    format!("{}\u{A0}:{}{}", &caps[1], &caps[2], &caps[3])
+}
+
+/// A hyphen glued to the first word only (`hyphen_spaced_latin`) is joined to the second, unless the second is a
+/// conjunction or preposition that marks a suspended hyphen: «two- and three-year», «pré- et post-opératoire».
+fn suspended_hyphen(caps: &Captures<'_>) -> String {
+    const CONNECTIVES: [&str; 6] = ["and", "or", "to", "et", "ou", "à"];
+    if CONNECTIVES.contains(&caps[2].to_lowercase().as_str()) {
+        caps[0].to_owned()
+    } else {
+        format!("{}-{}", &caps[1], &caps[2])
+    }
 }
 
 /// A blank line, which ends a paragraph: a line break, optional spaces or tabs, and another line break.
@@ -4540,12 +5251,12 @@ mod tests {
         (
             "dash_british",
             "word - word, a -- b --- c, word — word, x—y, pages 5 - 9, end -\nnext",
-            "word\u{A0}– word, a\u{A0}– b\u{A0}– c, word\u{A0}– word, x—y, pages 5–9, end\u{A0}–\nnext",
+            "word\u{A0}– word, a\u{A0}– b\u{A0}– c, word\u{A0}– word, x\u{A0}– y, pages 5–9, end\u{A0}–\nnext",
         ),
         (
             "dash_american",
-            "word - word, a -- b --- c, word – word, x—y, pages 5 - 9, end -\nnext",
-            "word—word, a—b—c, word—word, x—y, pages 5–9, end—\nnext",
+            "word - word, a -- b --- c, word – word, x—y, pages 5 - 9, 1453--1460, end -\nnext",
+            "word—word, a—b—c, word—word, x—y, pages 5–9, 1453–1460, end—\nnext",
         ),
         (
             "nested_quotes_space",
@@ -4572,6 +5283,71 @@ mod tests {
             "Mr.\u{A0}Smith and Dr.\u{A0}Who, e.g.\u{E010}the cat, see Fig.\u{A0}3 and pp.\u{A0}5–7, etc.\u{E010}and so on, \
              vs.\u{E010}them, Mr.\u{E010}and Mrs.\u{A0}Jones.",
         ),
+        // REC-028: English, French, and Ukrainian rules, and the Latin and Ukrainian samples of the widened ones.
+        ("english_single_quotes", "He said 'magic’ in the '90s, rock 'n’ roll. 'Yes.'", "He said ‘magic’ in the ’90s, rock ’n’ roll. ‘Yes.’"),
+        ("quotes_british", "He said \"a \"b\" c\".", "He said ‘a “b” c’."),
+        ("quotes_american", "He said \"a \"b\" c\".", "He said “a ‘b’ c”."),
+        ("quote_levels_british", "He said “a ‘b’ c”, don’t.", "He said ‘a “b” c’, don’t."),
+        ("quote_levels_american", "He said ‘a “b” c’, the ’90s.", "He said “a ‘b’ c”, the ’90s."),
+        ("french_quotes", "Il dit \"a \"b\" c\" et “d”.", "Il dit «a “b” c» et «d»."),
+        ("space_before_punct_english", "word , ( so ) and “ yes ” .NET, youth ,fervour", "word, (so) and “yes” .NET, youth, fervour"),
+        ("percent_english", "69 % and 5\u{A0}%", "69% and 5%"),
+        (
+            "french_punct_spaces",
+            "Quoi? Oui ; «mot» : fin , et . 12:30 page?id=1, jeunesse ,fougue, &quot; 23: 58",
+            "Quoi\u{202F}? Oui\u{202F}; «\u{A0}mot\u{A0}»\u{A0}: fin, et. 12:30 page?id=1, jeunesse, fougue, &quot; 23: 58",
+        ),
+        ("etc_ellipsis", "a, b, etc... and c etc…", "a, b, etc. and c etc."),
+        (
+            "hyphen_spaced_latin",
+            "a so- called giant, a well -known reason, self - made, two- and three-year",
+            "a so-called giant, a well-known reason, self-made, two- and three-year",
+        ),
+        (
+            "hyphen_spaced_latin",
+            "une demi - heure, un sous -marin, l’arrière- pays, lui - même, pré- et post-opératoire",
+            "une demi-heure, un sous-marin, l’arrière-pays, lui-même, pré- et post-opératoire",
+        ),
+        ("english_ordinals", "6-th time, 21th, 12nd, 3rd, 101st, 111th", "6th time, 21st, 12th, 3rd, 101st, 111th"),
+        ("french_ordinals", "1ère, 2ème, 3è, XIXème, 1ier, 1ème, 5-ième, 13-ièmes", "1re, 2e, 3e, XIXe, 1er, 1ème, 5e, 13es"),
+        ("etc_abbreviations_uk", "і тд. та ін і т.ін", "і т.\u{202F}д. та ін. і т.\u{202F}ін."),
+        ("french_abbreviations", "c.a.d. Mme. Hugo, c-à-d", "c.-à-d. Mme Hugo, c.-à-d."),
+        ("title_stops_british", "Mr. Smith and Dr. Jones. Dr.", "Mr Smith and Dr Jones. Dr."),
+        ("title_stops_american", "Mr Smith and Dr Jones", "Mr. Smith and Dr. Jones"),
+        ("hyphen_compounds_uk", "з за рогу, із під столу, хто небудь, з ким небудь, все таки", "з-за рогу, із-під столу, хто-небудь, з ким-небудь, все-таки"),
+        ("nbsp_prepositions_uk", "від села та він", "від\u{A0}села та\u{A0}він"),
+        (
+            "nbsp_abbreviations_uk",
+            "у 1999р. XIX ст. і т.ін. до н. е. див. вище, рис. 3, стор.21, 30 жовтня, до\u{A0}н. е.",
+            "у 1999\u{A0}р. XIX\u{A0}ст. і т.\u{202F}ін. до\u{A0}н.\u{202F}е. див.\u{A0}вище, рис.\u{A0}3, стор.\u{A0}21, 30\u{A0}жовтня, до\u{A0}н.\u{202F}е.",
+        ),
+        (
+            "nbsp_initials_latin",
+            "J. R. R. Tolkien and D. E. Knuth, B.C. I was",
+            "J.\u{202F}R.\u{202F}R.\u{A0}Tolkien and D.\u{202F}E.\u{A0}Knuth, B.C. I was",
+        ),
+        ("nbsp_units_latin", "5 kg, 600dpi, 14 h, the 1990s, 3D", "5\u{A0}kg, 600\u{A0}dpi, 14\u{A0}h, the 1990s, 3D"),
+        (
+            "nbsp_english",
+            "Mr Smith, Chapter 12, p. 21, p.34, © 2026, Henry VIII, then I went, 1 l. A pressure",
+            "Mr\u{A0}Smith, Chapter\u{A0}12, p.\u{A0}21, p.\u{A0}34, ©\u{A0}2026, Henry\u{A0}VIII, then I went, 1 l. A pressure",
+        ),
+        (
+            "nbsp_french",
+            "M. Dupont, Mme Hugo, fig. 3, p.15, t. VII, 23 novembre 1990, XIXe siècle, 14 h 30, Louis XIV",
+            "M.\u{A0}Dupont, Mme\u{A0}Hugo, fig.\u{A0}3, p.\u{A0}15, t.\u{A0}VII, 23\u{A0}novembre\u{A0}1990, XIXe\u{A0}siècle, 14\u{A0}h\u{A0}30, Louis\u{A0}XIV",
+        ),
+        ("english_closed_compounds", "Some one told any body some where; no one knows", "Someone told anybody somewhere; no one knows"),
+        ("space_after_punct", "sentence,written Screws:the end fig.2 name?Yes слово,їжак", "sentence, written Screws: the end fig. 2 name? Yes слово, їжак"),
+        ("space_around_brackets", "layer(a strange thing)was", "layer (a strange thing) was"),
+        ("space_around_brackets_tight", "text(example)", "text (example)"),
+        ("unit_powers", "5 m2 and 2 cm^3", "5 m² and 2 cm³"),
+        ("dash_british", "word—word, a—b", "word\u{A0}– word, a\u{A0}– b"),
+        ("nbsp_short_words", "в лісі у хаті", "в\u{A0}лісі у\u{A0}хаті"),
+        ("nbsp_short_words", "прислів’я з пам’яті, и в лесу", "прислів’я з пам’яті, и\u{A0}в\u{A0}лесу"),
+        ("nbsp_prepositions_uk", "з тобою і він, 3-й раз", "з\u{A0}тобою і\u{A0}він, 3-й раз"),
+        ("nbsp_ne_ni", "ні слова", "ні\u{A0}слова"),
+        ("nbsp_particles", "він би пішов", "він\u{A0}би пішов"),
     ];
 
     /// Flagging rules: (rule id, text, the flagged fragments in order). The texts include innocent look-alikes that
@@ -4629,6 +5405,17 @@ mod tests {
         ),
         ("ruble_sign_latex", "Цена 5\u{A0}₽", &["₽"]),
         ("unusual_chars", "Обычный текст ☺ и ¨, «ёлочки» — №\u{A0}5", &["☺", "¨"]),
+        ("triple_letters", "woooden III and AAA", &["woooden"]),
+        (
+            "spelling_ize_british",
+            "We realized the organization of a capsize, seized a prize of oversized maize; Realize.",
+            &["realized", "organization", "Realize"],
+        ),
+        (
+            "spelling_ise_american",
+            "We realised the organisation of paradise, advised, exercised, promised, likewise; noise, criticise rising, Advertising.",
+            &["realised", "organisation", "criticise"],
+        ),
     ];
 
     /// The fragments a flagging rule marks in a text.
