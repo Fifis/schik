@@ -82,8 +82,9 @@ pub const WORD_OPEN: char = '\u{E00B}';
 pub const WORD_CLOSE: char = '\u{E00C}';
 /// A hyphen at which the line must not break: LaTeX `"~` (babel-russian), a plain hyphen elsewhere.
 pub const HYPHEN_HARD: char = '\u{E00D}';
-/// The space between two English sentences: two spaces in plain text and Markdown, a no-break space and a space in
-/// HTML (where two spaces would collapse into one), one space in LaTeX, which widens it by itself.
+/// The space between two English sentences: two spaces in plain text, Markdown, and LaTeX (where TeX reads them as one
+/// and widens it by itself; the two are kept for ease of editing), a no-break space and a space in HTML (where two
+/// spaces would collapse into one).
 pub const SENTENCE_SPACE: char = '\u{E00E}';
 /// LaTeX `\@` before a full stop that ends a sentence after a capital («NASA\@.»), which TeX would otherwise take for
 /// an abbreviation and follow with an ordinary space; nothing in the other formats.
@@ -110,7 +111,7 @@ const fn semantic(ch: char) -> Option<(&'static str, &'static str, Option<&'stat
         WORD_OPEN => Some(("", "", Some("<nobr>"))),
         WORD_CLOSE => Some(("", "", Some("</nobr>"))),
         HYPHEN_HARD => Some(("-", "\"~", None)),
-        SENTENCE_SPACE => Some(("  ", " ", Some("&nbsp; "))),
+        SENTENCE_SPACE => Some(("  ", "  ", Some("&nbsp; "))),
         SENTENCE_END_AFTER_CAPITAL => Some(("", "\\@", None)),
         INTERWORD_SPACE => Some((" ", "\\ ", None)),
         _ => None,
@@ -212,6 +213,18 @@ pub fn export(text: &str, to: Format, from: Format) -> String {
         }
     }
     out
+}
+
+/// The mark in a sample template (`web/static/test-xx.md`, `.tex`, `.html`) where the plain-text sample goes.
+pub const SAMPLE_PLACEHOLDER: &str = "!!!HERE!!!";
+
+/// A sample in a format other than plain text: the template of that format, with the plain-text sample in place of
+/// `SAMPLE_PLACEHOLDER`, converted by the ordinary export from plain text (entities in HTML, commands and escapes in
+/// LaTeX, nothing in Markdown). No paragraph or line-break markup is added, so the lines and the blank lines between the
+/// examples stay as they are; the final line breaks of the sample are dropped, the template having its own.
+pub fn fill_sample_template(template: &str, plain: &str, format: Format) -> String {
+    let converted = export(plain, format, Format::Plain);
+    template.replacen(SAMPLE_PLACEHOLDER, converted.trim_end_matches('\n'), 1)
 }
 
 /// Parts of HTML that are not text and keep their entities as they are: comments, scripts and styles with their
@@ -697,8 +710,8 @@ mod tests {
         assert_eq!(export("a\u{2011}b\u{2009}c", Format::Latex, Format::Latex), "a\"~b\\,c");
     }
 
-    /// The English sentence markers (ChkTeX Rules 12, 13): two spaces between sentences outside LaTeX, which spaces
-    /// them itself; `\@` after a capital and `\ ` after an abbreviation in LaTeX only. An accent over a Latin «i» goes
+    /// The English sentence markers (ChkTeX Rules 12, 13): two spaces between sentences in every format but HTML, LaTeX
+    /// included for ease of editing; `\@` after a capital and `\ ` after an abbreviation in LaTeX only. An accent over a Latin «i» goes
     /// over the dotless `\i` (ChkTeX Rule 7); a Cyrillic stressed vowel keeps its letter.
     #[test]
     fn english_sentence_markers_and_dotless_accents_expand_per_format() {
@@ -706,7 +719,7 @@ mod tests {
         assert_eq!(export(&text, Format::Plain, Format::Plain), "Go.  NASA.  See e.g. this.");
         assert_eq!(export(&text, Format::Markdown, Format::Markdown), "Go.  NASA.  See e.g. this.");
         assert_eq!(export(&text, Format::Html, Format::Plain), "Go.&nbsp; NASA.&nbsp; See e.g. this.");
-        assert_eq!(export(&text, Format::Latex, Format::Plain), "Go. NASA\\@. See e.g.\\ this.");
+        assert_eq!(export(&text, Format::Latex, Format::Plain), "Go.  NASA\\@.  See e.g.\\ this.");
         assert_eq!(export("Mari\u{301}a, j\u{301}, мо\u{301}ре", Format::Latex, Format::Plain), "Mar\\'{\\i}a, \\'{\\j}, м\\'{о}ре");
         assert_eq!(import("Mar\\'ia", Format::Latex).0, "Mari\u{301}a");
     }

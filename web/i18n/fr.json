@@ -387,7 +387,7 @@
 "msg.rule.repeated_words.hint": "signaler un mot répété : «le le», «de de», «Il il».",
 "msg.rule.mixed_scripts.title": "Lettre latine parmi des cyrilliques : «киpиллица»",
 "msg.rule.mixed_scripts.hint": "signaler une lettre latine parmi des lettres cyrilliques : «киpиллица» («p» latin).",
-"msg.rule.sentence_spacing.title": "Deux espaces entre les phrases (sauf en sortie LaTeX)",
+"msg.rule.sentence_spacing.title": "Deux espaces entre les phrases",
 "msg.rule.sentence_spacing.hint": "mettre une double espace entre les phrases anglaises : «Done. Next» → «Done.␣␣Next».",
 "msg.rule.latex_sentence_capital.title": "Fin de phrase après une capitale en sortie LaTeX : «NASA.» → «NASA\\@.»",
 "msg.rule.latex_sentence_capital.hint": "mettre «\\@» avant le point qui termine une phrase après une capitale : «by NASA. The» → «by NASA\\@. The».",

@@ -387,7 +387,7 @@
 "msg.rule.repeated_words.hint": "підсвітити повторене слово: «не не», «в в», «Він він».",
 "msg.rule.mixed_scripts.title": "Латинська літера серед кириличних: «киpилиця»",
 "msg.rule.mixed_scripts.hint": "підсвітити латинську літеру серед кириличних: «киpилиця» (латинська «p»).",
-"msg.rule.sentence_spacing.title": "Два пробіли між реченнями (не у виводі LaTeX)",
+"msg.rule.sentence_spacing.title": "Два пробіли між реченнями",
 "msg.rule.sentence_spacing.hint": "поставити між англійськими реченнями подвійний пробіл: «Done. Next» → «Done.␣␣Next».",
 "msg.rule.latex_sentence_capital.title": "Кінець речення після великої літери у виводі LaTeX: «NASA.» → «NASA\\@.»",
 "msg.rule.latex_sentence_capital.hint": "поставити «\\@» перед крапкою, що закінчує речення після великої літери: «by NASA. The» → «by NASA\\@. The».",

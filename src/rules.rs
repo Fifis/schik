@@ -157,10 +157,11 @@ pub enum Auto {
 /// standard Cyrillic LaTeX fonts, so there the user is asked each time.
 pub const AMBIGUOUS_IN_LATEX: [&str; 1] = ["ruble_sign"];
 
-/// Rules switched off when the output is LaTeX, where TeX does their work itself: the two spaces between English
-/// sentences (LaTeX widens the space after a full stop unless `\frenchspacing` is on; `latex_sentence_capital` and
-/// `latex_interword_space` correct its guesses instead).
-pub const NOT_IN_LATEX_OUTPUT: [&str; 1] = ["sentence_spacing"];
+/// Rules switched off when the output is LaTeX, where TeX does their work itself. None at present: the two spaces
+/// between English sentences (`sentence_spacing`) used to be here, since TeX widens the space after a full stop unless
+/// `\frenchspacing` is on, but they are kept in LaTeX output too at the owner's request, for ease of editing the
+/// source; TeX reads them as one space.
+pub const NOT_IN_LATEX_OUTPUT: [&str; 0] = [];
 
 /// The English rules written for one variety only; the other variety switches them off (see
 /// `settings::EnglishVariety`).
@@ -3249,14 +3250,14 @@ fn build_rules() -> Vec<Rule> {
         },
         // ── English sentences, last: they read the spaces after all other rules have set them ─────────────────────
         Rule {
-            id: "sentence_spacing", group: G_SPACES, title: "Два пробела между предложениями (не в выводе LaTeX)",
+            id: "sentence_spacing", group: G_SPACES, title: "Два пробела между предложениями",
             hint: "поставить между английскими предложениями двойной пробел: «Done. Next» → «Done.␣␣Next».",
             class: Space, presets: FROM_SPACES,
             // ChkTeX Rule 13 outside TeX: English typing puts a wider space between sentences than between words,
             // and the house style of SchiK writes it as two spaces (`formats::SENTENCE_SPACE`: two spaces in plain
-            // text and Markdown, «&nbsp; » in HTML). In LaTeX output TeX widens the space itself, and the rule is
-            // switched off (`NOT_IN_LATEX_OUTPUT`); `latex_sentence_capital` and `latex_interword_space` correct
-            // TeX's guesses there instead.
+            // text, Markdown, and LaTeX, «&nbsp; » in HTML). TeX reads the two spaces as one and widens it itself;
+            // they are kept for ease of editing the source, while `latex_sentence_capital` and
+            // `latex_interword_space` correct TeX's guesses.
             //   `\b([\p{L}\d][\p{L}\d'’\-]*)`  the last word of the sentence (group 1);
             //   `([.!?]+)`                     its final marks (group 2);
             //   `([”’"»)\]]*)`                 closing quotation marks and brackets (group 3);
@@ -3277,10 +3278,12 @@ fn build_rules() -> Vec<Rule> {
             // follows it with an ordinary space; at the end of a sentence `\@` before the stop restores the wider
             // space (`formats::SENTENCE_END_AFTER_CAPITAL`). Switched on automatically for LaTeX output. The groups
             // are those of `sentence_spacing`, except that the word ends in a capital (group 1, two characters at
-            // least, so that an initial is left alone) and the spaces are kept (group 4).
+            // least, so that an initial is left alone) and the spaces are kept (group 4). Running after
+            // `sentence_spacing`, the rule finds those spaces already replaced by its marker `formats::SENTENCE_SPACE`
+            // (U+E00E), which group 4 accepts as well.
             scope: Scope::English,
             kind: Kind::Replace,
-            steps: vec![contextual(r#"\b([\p{L}\d]*\p{Lu})([.!?]+)([”’"»)\]]*)([ \t]+)"#, sentence_capital_resolver)],
+            steps: vec![contextual(r#"\b([\p{L}\d]*\p{Lu})([.!?]+)([”’"»)\]]*)([ \t\x{E00E}]+)"#, sentence_capital_resolver)],
         },
         Rule {
             id: "latex_interword_space", group: G_LATEX, title: "Пробел после сокращения в выводе LaTeX: «e.g. the» → «e.g.\\ the»",
@@ -5737,9 +5740,10 @@ mod tests {
             typeset(text, Some("en"), EnglishVariety::British, Format::Html),
             "He left&nbsp;&ndash; quickly.&nbsp; NASA.&nbsp; &ldquo;Yes&rdquo;, e.g. the cat."
         );
-        // In LaTeX output TeX widens the space itself: `\@` after a capital, `\ ` after an abbreviation instead.
+        // In LaTeX output the two spaces stay for ease of editing (TeX reads them as one and widens it itself), with
+        // `\@` after a capital and `\ ` after an abbreviation.
         let latex = typeset("He left - quickly. NASA. Then e.g. the cat.", Some("en"), EnglishVariety::American, Format::Latex);
-        assert_eq!(latex, "He left---quickly. NASA\\@. Then e.g.\\ the cat.");
+        assert_eq!(latex, "He left---quickly.  NASA\\@.  Then e.g.\\ the cat.");
         // The variety greys out the rules of the other one.
         let mut settings = Settings { locale: Some("en".to_owned()), ..Settings::default() };
         assert!(settings.suppresses(rule_by_id("dash_american").unwrap()));

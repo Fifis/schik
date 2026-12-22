@@ -387,7 +387,7 @@
 "msg.rule.repeated_words.hint": "подсветить повторённое слово: «не не», «в в», «Он он».",
 "msg.rule.mixed_scripts.title": "Латинская буква среди кириллических: «киpиллица»",
 "msg.rule.mixed_scripts.hint": "подсветить латинскую букву среди кириллических: «киpиллица» (латинская «p»).",
-"msg.rule.sentence_spacing.title": "Два пробела между предложениями (не в выводе LaTeX)",
+"msg.rule.sentence_spacing.title": "Два пробела между предложениями",
 "msg.rule.sentence_spacing.hint": "поставить между английскими предложениями двойной пробел: «Done. Next» → «Done.␣␣Next».",
 "msg.rule.latex_sentence_capital.title": "Конец предложения после прописной в выводе LaTeX: «NASA.» → «NASA\\@.»",
 "msg.rule.latex_sentence_capital.hint": "поставить «\\@» перед точкой, которая кончает предложение после прописной буквы: «by NASA. The» → «by NASA\\@. The».",

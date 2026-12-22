@@ -1,0 +1,32 @@
+% !TeX spellcheck = ru_RU
+% !TeX program = pdflatex
+\documentclass[12pt, a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[X2,T2A]{fontenc}
+\DeclareTextSymbolDefault{\cyryat}{X2}\DeclareTextSymbolDefault{\CYRYAT}{X2}% «ѣ», «Ѣ» from X2
+\DeclareUnicodeCharacter{20BD}{\,руб.}% «₽» has no glyph in T2A fonts
+\usepackage[textwidth=17cm, textheight=26cm]{geometry}
+\usepackage{amsmath, amssymb}
+\usepackage[russian]{babel}
+\usepackage{indentfirst}
+\usepackage{microtype}
+\usepackage{hyperref}
+\righthyphenmin=2
+\newdimen\elkern
+\setlength{\elkern}{.1em}
+\newcommand{\ldotst}{.\kern\elkern.\kern\elkern.}
+\newcommand{\ldotse}{!\kern\elkern.\kern\elkern.}
+\newcommand{\ldotsq}{?\kern\elkern\kern-.11em.\kern\elkern.}
+\providecommand{\skipped}{\mbox{<...>}}
+
+\title{Заголовок статьи об устранении жёстких переносов}
+\author{Велипоп Ультрамаринович \textsc{Эквиблажайский}}
+\date{\today}
+
+\begin{document}
+	
+\maketitle
+
+!!!HERE!!!
+
+\end{document}

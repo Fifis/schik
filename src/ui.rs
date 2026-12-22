@@ -685,20 +685,15 @@ fn show_copied() {
     let _ = window().set_timeout_with_callback_and_timeout_and_arguments_0(restore.unchecked_ref(), 1000);
 }
 
-/// The sample text for each input format; the files lie next to index.html (copied there by Trunk from `web/static/`).
-/// The plain-text sample exists in the four interface languages, translated with its defects intact; the International
-/// page, whose interface is English, takes the English one. The other formats are Russian on every page.
-fn sample_file(format: Format, locale: Option<&str>) -> &'static str {
-    match format {
-        Format::Plain => match locale {
-            Some("uk") => "test-uk.txt",
-            Some("en") | Some("int") => "test-en.txt",
-            Some("fr") => "test-fr.txt",
-            _ => "test-ru.txt",
-        },
-        Format::Markdown => "test.md",
-        Format::Latex => "test.tex",
-        Format::Html => "test.html",
+/// The language of the sample texts for the page; the International page, whose interface is English, takes the
+/// English ones. The files lie next to index.html (copied there by Trunk from `web/static/`): `test-xx.txt`, the
+/// plain-text sample with its defects, and the templates `test-xx.md`, `test-xx.tex`, and `test-xx.html`.
+fn sample_language(locale: Option<&str>) -> &'static str {
+    match locale {
+        Some("uk") => "uk",
+        Some("en") | Some("int") => "en",
+        Some("fr") => "fr",
+        _ => "ru",
     }
 }
 
@@ -714,18 +709,35 @@ async fn fetch_text(url: &str) -> Result<String, String> {
     text.as_string().ok_or_else(|| msg("not-text", &[]))
 }
 
-/// The «Пробный текст» button: fetch the sample for the chosen input format and put it into the input field. The
-/// samples are ordinary files beside the page, so they can be replaced on the server without rebuilding the module.
+/// The «Пробный текст» button: put the sample of the page's language into the input field, in the format of the checked
+/// input radio button. Plain text is `test-xx.txt` as it is; for another format the template `test-xx.md`, `.tex`, or
+/// `.html` is fetched as well and receives the plain-text sample, converted to its format, at its placeholder
+/// (`formats::fill_sample_template`). The input thus looks like a document pasted in that format. The samples are
+/// ordinary files beside the page, so they can be replaced on the server without rebuilding the module.
 fn load_sample() {
-    let name = sample_file(read_format("input-format"), page_locale().as_deref());
+    let format = read_format("input-format");
+    let language = sample_language(page_locale().as_deref());
+    let text_name = format!("test-{language}.txt");
+    let template_name = match format {
+        Format::Plain => None,
+        Format::Markdown => Some(format!("test-{language}.md")),
+        Format::Latex => Some(format!("test-{language}.tex")),
+        Format::Html => Some(format!("test-{language}.html")),
+    };
     spawn_local(async move {
-        match fetch_text(name).await {
-            Ok(text) => {
-                by_id("input").dyn_into::<HtmlTextAreaElement>().expect("#input is a textarea").set_value(&text);
-                log(&msg("sample-file-loaded", &[("name", name), ("count", &text.chars().count().to_string())]));
+        let mut text = match fetch_text(&text_name).await {
+            Ok(text) => text,
+            Err(error) => return log(&msg("sample-file-failed", &[("name", &text_name), ("error", &error)])),
+        };
+        if let Some(name) = &template_name {
+            match fetch_text(name).await {
+                Ok(template) => text = crate::formats::fill_sample_template(&template, &text, format),
+                Err(error) => return log(&msg("sample-file-failed", &[("name", name), ("error", &error)])),
             }
-            Err(error) => log(&msg("sample-file-failed", &[("name", name), ("error", error.as_str())])),
         }
+        by_id("input").dyn_into::<HtmlTextAreaElement>().expect("#input is a textarea").set_value(&text);
+        let name = template_name.as_deref().unwrap_or(&text_name);
+        log(&msg("sample-file-loaded", &[("name", name), ("count", &text.chars().count().to_string())]));
     });
 }
 

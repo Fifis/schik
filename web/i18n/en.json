@@ -387,7 +387,7 @@
 "msg.rule.repeated_words.hint": "highlight a repeated word: «the the», «a a», «It it».",
 "msg.rule.mixed_scripts.title": "Latin letter among Cyrillic ones: «киpиллица»",
 "msg.rule.mixed_scripts.hint": "highlight a Latin letter among Cyrillic ones: «киpиллица» (Latin «p»).",
-"msg.rule.sentence_spacing.title": "Two spaces between sentences (not in LaTeX output)",
+"msg.rule.sentence_spacing.title": "Two spaces between sentences",
 "msg.rule.sentence_spacing.hint": "put a double space between English sentences: «Done. Next» → «Done.␣␣Next».",
 "msg.rule.latex_sentence_capital.title": "End of a sentence after a capital in LaTeX output: «NASA.» → «NASA\\@.»",
 "msg.rule.latex_sentence_capital.hint": "put «\\@» before a full stop that ends a sentence after a capital letter: «by NASA. The» → «by NASA\\@. The».",

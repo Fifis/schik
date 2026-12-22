@@ -1209,6 +1209,19 @@ mod tests {
         assert_eq!(out.export(Format::Html, Format::Plain), "Стр.&nbsp;<nobr>55&ndash;67</nobr>, <nobr>3-й</nobr> раз");
     }
 
+    /// English sentences keep their two spaces in LaTeX output (for ease of editing; TeX reads them as one), and the
+    /// LaTeX corrections still apply: `\@` after a capital at a sentence end, `\ ` after an abbreviation. With the
+    /// option of double spacing off, one space remains.
+    #[test]
+    fn english_sentence_spaces_are_kept_in_latex_output() {
+        let mut settings = Settings { locale: Some("en".to_owned()), output_format: Format::Latex, ..Settings::default() };
+        settings.sync_auto_rules();
+        let latex = |s: &Settings| typograph("Ask NASA. Then go. It works, e.g. here.", s).marked.export(Format::Latex, Format::Plain);
+        assert_eq!(latex(&settings), "Ask NASA\\@.  Then go.  It works, e.g.\\ here.");
+        settings.sentence_double_space = false;
+        assert_eq!(latex(&settings), "Ask NASA\\@. Then go. It works, e.g.\\ here.");
+    }
+
     #[test]
     fn latex_formulae_and_verbatim_text_survive_untouched() {
         // Dashes, quotes, and spaces inside formulae and verbatim text stay exactly as in the source, while the text
